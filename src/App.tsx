@@ -3053,6 +3053,184 @@ export default function App() {
     }
   };
 
+  const handlePrintCorteDeCaja = () => {
+    try {
+      // Use hidden iframe for printing to avoid popup blockers and UI hangs
+      let printFrame = document.getElementById('print-iframe') as HTMLIFrameElement;
+      if (!printFrame) {
+        printFrame = document.createElement('iframe');
+        printFrame.id = 'print-iframe';
+        printFrame.style.position = 'fixed';
+        printFrame.style.right = '100%';
+        printFrame.style.bottom = '100%';
+        printFrame.style.width = '0';
+        printFrame.style.height = '0';
+        printFrame.style.border = 'none';
+        document.body.appendChild(printFrame);
+      }
+
+      const size = ticketConfig?.printSize || '80mm';
+      const isOffice = size === 'office';
+      const width = isOffice ? '210mm' : size;
+      const padding = isOffice ? '20mm' : '5mm';
+      
+      let fontMultiplier = 1;
+      if (ticketConfig?.fontSize === 'sm') fontMultiplier = 0.8;
+      if (ticketConfig?.fontSize === 'lg') fontMultiplier = 1.25;
+
+      const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
+      const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
+
+      const tInitial = Number(initialCash || 0);
+      const tCash = Number(dailySummary?.cash || 0);
+      const tDolares = Number(dailySummary?.dolares || 0);
+      const tCard = Number(dailySummary?.card || 0);
+      const tTransfer = Number(dailySummary?.transfer || 0);
+      const tExpenses = Number(dailySummary?.expenses || 0);
+      const tExpected = tInitial + tCash + tDolares;
+      const tProfit = Number(profitStats?.diario || 0);
+
+      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+
+      const html = `
+        <html>
+          <head>
+            <title>Corte de Caja - ${corteDate || ''}</title>
+            <style>
+               @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&display=swap');
+              body { 
+                font-family: ${ticketConfig?.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
+                font-weight: ${ticketConfig?.isBold ? 'bold' : 'normal'};
+                width: ${width}; 
+                margin: 0 auto; 
+                padding: ${padding};
+                color: #000;
+                text-align: left;
+                font-size: ${fontSize};
+                line-height: 1.4;
+              }
+              .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 15px; }
+              .store-name { font-size: 16px; font-weight: bold; text-transform: uppercase; }
+              .title { font-size: 14px; font-weight: 900; margin: 10px 0; text-transform: uppercase; text-align: center; }
+              .section-title { font-weight: bold; text-transform: uppercase; border-bottom: 1px solid #000; margin-top: 15px; margin-bottom: 5px; font-size: ${fontSize}; }
+              .row { display: flex; justify-content: space-between; margin-bottom: 3px; }
+              .total-row { display: flex; justify-content: space-between; margin-top: 8px; font-weight: bold; font-size: ${isOffice ? '16px' : '14px'}; border-top: 1px solid #000; padding-top: 4px; }
+              .footer { margin-top: 30px; font-size: 10px; text-align: center; opacity: 0.7; }
+              .signatures { margin-top: 40px; display: flex; justify-content: space-between; font-size: 11px; }
+              .signature-line { border-top: 1px solid #000; width: 45%; text-align: center; padding-top: 5px; margin-top: 30px; }
+              @media print {
+                @page { margin: 0; }
+                body { margin: 0 auto; }
+              }
+            </style>
+          </head>
+          <body>
+              <div class="header">
+                ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${ticketConfig.logo}" style="max-width: 40mm; margin-bottom: 5px;" />` : ''}
+                <div class="store-name">${ticketConfig?.storeName || 'TIENDA'}</div>
+                <div style="font-size: 10px;">${ticketConfig?.address || ''}</div>
+                <div style="font-size: 10px;">${ticketConfig?.phone ? `Tel: ${ticketConfig.phone}` : ''} ${ticketConfig?.rnc ? `| RNC: ${ticketConfig.rnc}` : ''}</div>
+              </div>
+              
+              <div class="title">REPORTE DE CORTE DE CAJA</div>
+              
+              <div style="margin-bottom: 15px;">
+                <strong>Fecha de Corte:</strong> ${corteDate || ''}<br>
+                <strong>Fecha Impresión:</strong> ${new Date().toLocaleString()}<br>
+                <strong>Cajero/Responsable:</strong> ${currentUser?.name || 'Administrador'}<br>
+              </div>
+              
+              <div class="section-title">Resumen de Caja</div>
+              <div class="row">
+                <span>Fondo Inicial (Base):</span>
+                <span>$${tInitial.toFixed(2)}</span>
+              </div>
+              <div class="row">
+                <span>Ventas en Efectivo:</span>
+                <span>$${tCash.toFixed(2)}</span>
+              </div>
+              <div class="row">
+                <span>Ventas Dólares (USD):</span>
+                <span>$${tDolares.toFixed(2)}</span>
+              </div>
+              <div class="row">
+                <span>Bancos/Tarjetas:</span>
+                <span>$${(tCard + tTransfer).toFixed(2)}</span>
+              </div>
+              <div class="row" style="color: red;">
+                <span>Egresos / Gastos:</span>
+                <span>-$${tExpenses.toFixed(2)}</span>
+              </div>
+              
+              <div class="total-row">
+                <span>BALANCE ESPERADO:</span>
+                <span>$${tExpected.toFixed(2)}</span>
+              </div>
+
+              <div class="row" style="font-size: 11px; margin-top: 5px; opacity: 0.8;">
+                <span>Beneficio Neto del Día:</span>
+                <span>$${tProfit.toFixed(2)}</span>
+              </div>
+
+              ${txs.length > 0 ? `
+              <div class="section-title">Movimientos del Día</div>
+              ${txs.slice(0, 50).map((tx: any) => {
+                const txDate = tx.date ? new Date(tx.date) : new Date();
+                const timeStr = !isNaN(txDate.getTime()) 
+                  ? txDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+                  : '';
+                const txType = tx.type || 'Movimiento';
+                const txCust = tx.customer || 'General';
+                const amtSymbol = tx.isExpense ? '-' : '';
+                return `
+                  <div class="row" style="font-size: 10px; border-bottom: 1px dashed #eee; padding: 2px 0;">
+                    <span style="font-family: monospace;">[${timeStr}] ${txType} (${txCust})</span>
+                    <span>${amtSymbol}$${Number(tx.amount || 0).toFixed(2)}</span>
+                  </div>
+                `;
+              }).join('')}
+              ` : ''}
+
+              <div class="signatures">
+                <div class="signature-line">Firma Cajero</div>
+                <div class="signature-line">Firma Supervisor</div>
+              </div>
+
+              <div class="footer">
+                YG Facturación - Reporte Generado Exitosamente.<br>
+                ¡Buen Trabajo!
+              </div>
+          </body>
+        </html>
+      `;
+
+      const doc = printFrame.contentWindow?.document || printFrame.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(html);
+        doc.close();
+        
+        setTimeout(() => {
+          try {
+            printFrame.contentWindow?.focus();
+            printFrame.contentWindow?.print();
+          } catch (e) {
+            console.error("Iframe corte print error:", e);
+            // Fallback
+            const fallbackWindow = window.open('', '_blank');
+            if (fallbackWindow) {
+              fallbackWindow.document.write(html);
+              fallbackWindow.document.close();
+            }
+          }
+        }, 300);
+      }
+    } catch (err) {
+      console.error("Critical printing cashier closure error:", err);
+      showMessage('No se pudo abrir la ventana de impresión para el corte', 'error');
+    }
+  };
+
   const handleResetTurnCounter = () => {
     setConfirmDialog({
       text: '¿Deseas reiniciar el contador de turnos al #1?',
@@ -7003,9 +7181,7 @@ export default function App() {
                   </div>
                   <div className="flex gap-2 w-full sm:w-auto">
                     <button 
-                      onClick={() => {
-                        window.print();
-                      }}
+                      onClick={handlePrintCorteDeCaja}
                       className="flex-1 sm:flex-none bg-blue-600 text-white px-4 sm:px-6 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-700 transition-all shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base"
                     >
                       <Printer size={18} /> <span className="hidden xs:inline">IMPRIMIR</span>
