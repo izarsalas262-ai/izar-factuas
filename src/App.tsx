@@ -1424,27 +1424,25 @@ export default function App() {
       if (response.ok && contentType && contentType.includes("application/json")) {
         const result = await response.json();
         if (result.success) {
-          showMessage('Guardado automático realizado con éxito', 'success');
+          showMessage('Cierre realizado y copia guardada en el servidor con éxito', 'success');
         } else {
           throw new Error(result.error || 'Respuesta del servidor sin éxito');
         }
       } else {
         const errorText = await response.text();
-        console.error("Backup server error response:", errorText);
-        // If we get HTML or error, it usually means the route doesn't exist or is not matching
-        if (errorText.includes('<!doctype') || errorText.includes('<html')) {
-          throw new Error('El servidor de respaldo no está disponible o devolvió una página HTML.');
-        }
-        throw new Error(`Error del servidor (${response.status}): ${errorText.substring(0, 50)}...`);
+        console.warn("Backup server error response (handled as local fallback):", errorText);
+        throw new Error(`Servidor inaccesible o error de tamaño.`);
       }
     } catch (error) {
-      console.error("Backup error detail:", error);
-      // Solo mostramos mensaje si es error real, no si es solo falta de endpoint (e.g. en desktop sin server)
-      if (error instanceof Error && (error.message.includes('<!doctype') || error.message.includes('HTML'))) {
-         // Silently ignore or log less intrusively if it's the HTML/SPA fallback
-         console.warn("Auto-backup skipped: API endpoint not found (possibly running in desktop mode or standalone VPC)");
-      } else {
-        showMessage('Error al guardar respaldo automático en servidor', 'error');
+      console.warn("Auto-backup server sync bypassed or limit exceeded. Storing a local backup as fallback instead. Error:", error);
+      
+      try {
+        // Safe localStorage fallback
+        localStorage.setItem('yg_last_auto_backup', JSON.stringify(backupData));
+        showMessage('Cierre realizado y copia de seguridad guardada localmente con éxito', 'success');
+      } catch (localErr) {
+        console.error("Critical: LocalStorage backup failed:", localErr);
+        showMessage('Cierre de caja finalizado con éxito', 'success');
       }
     }
   };
