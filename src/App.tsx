@@ -1631,6 +1631,38 @@ export default function App() {
     return summary;
   }, [dailyTransactions]);
 
+  const departmentSalesSummary = useMemo(() => {
+    const day = corteDate;
+    const salesInDay = salesHistory.filter((s: any) => s.date.startsWith(day));
+    
+    const breakdown: { [key: string]: { totalSales: number, totalQty: number } } = {};
+    
+    salesInDay.forEach((sale: any) => {
+      if (sale.status === 'cancelada' || sale.status === 'devuelta') return;
+      
+      const items = Array.isArray(sale.items) ? sale.items : [];
+      items.forEach((item: any) => {
+        const itemProduct = productsList.find(p => p.id === item.id);
+        const dept = itemProduct?.department || itemProduct?.category || item.category || item.department || 'Sin Departamento';
+        
+        if (!breakdown[dept]) {
+          breakdown[dept] = { totalSales: 0, totalQty: 0 };
+        }
+        
+        const q = Number(item.quantity || 0);
+        const p = Number(item.price || 0);
+        breakdown[dept].totalSales += p * q;
+        breakdown[dept].totalQty += q;
+      });
+    });
+    
+    return Object.entries(breakdown).map(([name, data]) => ({
+      name,
+      totalSales: data.totalSales,
+      totalQty: data.totalQty
+    })).sort((a, b) => b.totalSales - a.totalSales);
+  }, [corteDate, salesHistory, productsList]);
+
   const countedCash = useMemo(() => {
     return Object.entries(cashDenominations).reduce((acc: number, [den, count]) => {
       const val = Number(den);
@@ -3171,6 +3203,16 @@ export default function App() {
                 <span>Beneficio Neto del Día:</span>
                 <span>$${tProfit.toFixed(2)}</span>
               </div>
+
+              ${departmentSalesSummary.length > 0 ? `
+              <div class="section-title">Ventas por Departamento</div>
+              ${departmentSalesSummary.map((dept: any) => `
+                <div class="row" style="font-size: 10px; padding: 2px 0; border-bottom: 1px dashed #eee;">
+                  <span><strong>${dept.name}</strong> (${dept.totalQty} unds)</span>
+                  <span>$${Number(dept.totalSales || 0).toFixed(2)}</span>
+                </div>
+              `).join('')}
+              ` : ''}
 
               ${txs.length > 0 ? `
               <div class="section-title">Movimientos del Día</div>
@@ -7299,6 +7341,55 @@ export default function App() {
                     <p className="mt-4 text-[9px] font-bold text-gray-400 uppercase italic opacity-60">
                       * El cálculo se basa en la diferencia entre el precio de venta y el costo de compra, menos descuentos aplicados.
                     </p>
+                  </div>
+
+                  {/* Ventas por Departamento */}
+                  <div className="bg-white rounded-[2rem] border-2 border-gray-100 p-6 shadow-sm">
+                    <div className="flex justify-between items-center mb-6">
+                      <div className="flex items-center gap-2">
+                        <div className="bg-yellow-105 p-2 rounded-xl text-yellow-600">
+                          <Tag size={20} />
+                        </div>
+                        <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">Ventas por Departamento / Categoría</h3>
+                      </div>
+                      <span className="bg-yellow-50 text-yellow-700 border border-yellow-200 px-3 py-1 rounded-full text-[10px] font-black uppercase">
+                        {departmentSalesSummary.length} Departamentos
+                      </span>
+                    </div>
+
+                    {departmentSalesSummary.length > 0 ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {departmentSalesSummary.map((dept, i) => {
+                          const totalSalesAll = departmentSalesSummary.reduce((acc, d) => acc + d.totalSales, 0);
+                          const percentage = totalSalesAll > 0 ? (dept.totalSales / totalSalesAll) * 100 : 0;
+                          return (
+                            <div key={i} className="bg-gray-50 p-4 rounded-2xl border border-gray-100 hover:border-yellow-300 transition-all">
+                              <div className="flex justify-between items-start mb-1">
+                                <div>
+                                  <span className="font-black text-gray-800 text-sm uppercase">{dept.name}</span>
+                                  <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wide mt-0.5">{dept.totalQty} unidades vendidas</p>
+                                </div>
+                                <div className="text-right">
+                                  <span className="font-black text-gray-900 text-base block">${dept.totalSales.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                  <span className="text-[10px] text-yellow-600 font-bold uppercase">{percentage.toFixed(1)}% del total</span>
+                                </div>
+                              </div>
+                              {/* progress bar */}
+                              <div className="w-full bg-gray-200 h-2 rounded-full mt-3 overflow-hidden">
+                                <div 
+                                  className="bg-yellow-500 h-full rounded-full transition-all duration-500" 
+                                  style={{ width: `${percentage}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="py-8 text-center text-gray-400 uppercase tracking-widest text-xs font-black">
+                        No hay ventas registradas en departamentos para este día
+                      </div>
+                    )}
                   </div>
 
                   {/* Listado de Movimientos del Día */}
