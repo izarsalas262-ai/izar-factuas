@@ -73,7 +73,10 @@ import {
   RotateCcw,
   Hash,
   Type,
-  Bold
+  Bold,
+  Phone,
+  MapPin,
+  Briefcase
 } from 'lucide-react';
 
 const AVAILABLE_FONTS = [
@@ -339,6 +342,16 @@ interface AppUser {
   pin: string;
   role: 'admin' | 'cajero';
   permissions: UserPermissions;
+  active: boolean;
+}
+
+interface Employee {
+  id: number;
+  name: string;
+  phone: string;
+  address: string;
+  photo: string | null;
+  area: string;
   active: boolean;
 }
 
@@ -1115,6 +1128,63 @@ export default function App() {
     }
   });
 
+  const [employeesList, setEmployeesList] = useState<Employee[]>(() => {
+    try {
+      const saved = localStorage.getItem('yg_employees');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [employeeAreas, setEmployeeAreas] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('yg_employee_areas');
+      const parsed = saved ? JSON.parse(saved) : ['Caja', 'Ventas', 'Almacén', 'Cocina', 'Delivery', 'Administración'];
+      return Array.isArray(parsed) ? parsed : ['Caja', 'Ventas', 'Almacén', 'Cocina', 'Delivery', 'Administración'];
+    } catch {
+      return ['Caja', 'Ventas', 'Almacén', 'Cocina', 'Delivery', 'Administración'];
+    }
+  });
+
+  const [userSubTab, setUserSubTab] = useState<'usuarios' | 'personal'>('usuarios');
+  const [showEmployeeDialog, setShowEmployeeDialog] = useState(false);
+  const [employeeMode, setEmployeeMode] = useState<'nuevo' | 'editar'>('nuevo');
+  const [employeeForm, setEmployeeForm] = useState<Employee>({
+    id: 0,
+    name: '',
+    phone: '',
+    address: '',
+    photo: null,
+    area: 'Caja',
+    active: true
+  });
+
+  useEffect(() => {
+    localStorage.setItem('yg_employees', JSON.stringify(employeesList));
+  }, [employeesList]);
+
+  useEffect(() => {
+    localStorage.setItem('yg_employee_areas', JSON.stringify(employeeAreas));
+  }, [employeeAreas]);
+
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [selectedAreaFilter, setSelectedAreaFilter] = useState('Todos');
+  const [showAreaManager, setShowAreaManager] = useState(false);
+  const [newAreaName, setNewAreaName] = useState('');
+
+  const filteredEmployees = useMemo(() => {
+    return employeesList.filter((emp) => {
+      const nameMatch = (emp.name || '').toLowerCase().includes(employeeSearch.toLowerCase());
+      const phoneMatch = (emp.phone || '').toLowerCase().includes(employeeSearch.toLowerCase());
+      const addressMatch = (emp.address || '').toLowerCase().includes(employeeSearch.toLowerCase());
+      const matchSearch = nameMatch || phoneMatch || addressMatch;
+      const matchArea = selectedAreaFilter === 'Todos' || emp.area === selectedAreaFilter;
+      return matchSearch && matchArea;
+    });
+  }, [employeesList, employeeSearch, selectedAreaFilter]);
+
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [showLogin, setShowLogin] = useState(true);
@@ -1328,6 +1398,36 @@ export default function App() {
     });
   };
 
+  const saveEmployee = () => {
+    if (!employeeForm.name) {
+      showMessage('El nombre del empleado es obligatorio', 'error');
+      return;
+    }
+
+    if (employeeMode === 'nuevo') {
+      const newEmployee = { ...employeeForm, id: Date.now() };
+      setEmployeesList(prev => [...prev, newEmployee]);
+      showMessage('Empleado registrado con éxito', 'success');
+    } else {
+      setEmployeesList(prev => prev.map(emp => emp.id === employeeForm.id ? employeeForm : emp));
+      showMessage('Empleado actualizado con éxito', 'success');
+    }
+    setShowEmployeeDialog(false);
+  };
+
+  const deleteEmployee = (employeeId: number) => {
+    const emp = employeesList.find(e => e.id === employeeId);
+    if (!emp) return;
+
+    setConfirmDialog({
+      text: `¿Estás seguro de que deseas eliminar al empleado "${emp.name}" del personal de trabajo?`,
+      onConfirm: () => {
+        setEmployeesList(prev => prev.filter(e => e.id !== employeeId));
+        showMessage('Empleado eliminado del personal de trabajo', 'success');
+      }
+    });
+  };
+
   useEffect(() => {
     localStorage.setItem('yg_users', JSON.stringify(usersList));
   }, [usersList]);
@@ -1352,7 +1452,9 @@ export default function App() {
       usdRate: usdRate,
       ticketConfig: ticketConfig,
       denominations: cashDenominations,
-      users: usersList
+      users: usersList,
+      employees: employeesList,
+      employeeAreas: employeeAreas
     };
 
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
@@ -1410,7 +1512,9 @@ export default function App() {
       usdRate: usdRate,
       ticketConfig: ticketConfig,
       denominations: cashDenominations,
-      users: usersList
+      users: usersList,
+      employees: employeesList,
+      employeeAreas: employeeAreas
     };
 
     try {
@@ -1475,6 +1579,8 @@ export default function App() {
             if (data.ticketConfig) setTicketConfig(data.ticketConfig);
             if (data.denominations) setCashDenominations(data.denominations);
             if (data.users && Array.isArray(data.users)) setUsersList(data.users);
+            if (data.employees && Array.isArray(data.employees)) setEmployeesList(data.employees);
+            if (data.employeeAreas && Array.isArray(data.employeeAreas)) setEmployeeAreas(data.employeeAreas);
 
             showMessage('Copia de datos restaurada con éxito', 'success');
           }
@@ -1662,6 +1768,42 @@ export default function App() {
       totalQty: data.totalQty
     })).sort((a, b) => b.totalSales - a.totalSales);
   }, [corteDate, salesHistory, productsList]);
+
+  const employeeTurnosSummary = useMemo(() => {
+    const day = corteDate;
+    const salesInDay = salesHistory.filter((s: any) => s.date.startsWith(day));
+    
+    const breakdown: { [key: string]: { totalSales: number, totalTurns: number, totalQty: number, items: { [itemName: string]: number } } } = {};
+    
+    salesInDay.forEach((sale: any) => {
+      if (sale.status === 'cancelada' || sale.status === 'devuelta') return;
+      if (!sale.employeeName) return;
+      
+      const empName = sale.employeeName.trim();
+      if (!breakdown[empName]) {
+        breakdown[empName] = { totalSales: 0, totalTurns: 0, totalQty: 0, items: {} };
+      }
+      
+      breakdown[empName].totalTurns += 1;
+      breakdown[empName].totalSales += sale.total;
+      
+      const items = Array.isArray(sale.items) ? sale.items : [];
+      items.forEach((item: any) => {
+        const q = Number(item.quantity || 0);
+        breakdown[empName].totalQty += q;
+        
+        breakdown[empName].items[item.name] = (breakdown[empName].items[item.name] || 0) + q;
+      });
+    });
+    
+    return Object.entries(breakdown).map(([name, data]) => ({
+      name,
+      totalSales: data.totalSales,
+      totalTurns: data.totalTurns,
+      totalQty: data.totalQty,
+      items: Object.entries(data.items).map(([itemName, qty]) => ({ name: itemName, qty })).sort((a, b) => b.qty - a.qty)
+    })).sort((a, b) => b.totalTurns - a.totalTurns);
+  }, [corteDate, salesHistory]);
 
   const countedCash = useMemo(() => {
     return Object.entries(cashDenominations).reduce((acc: number, [den, count]) => {
@@ -1886,6 +2028,8 @@ export default function App() {
   const [isProcessingTurn, setIsProcessingTurn] = useState(false);
   const [selectedTurnEmployeeId, setSelectedTurnEmployeeId] = useState<number | null>(null);
   const [manualTurnEmployeeName, setManualTurnEmployeeName] = useState('');
+  const [turnEmployeeSearch, setTurnEmployeeSearch] = useState('');
+  const [turnEmployeeAreaFilter, setTurnEmployeeAreaFilter] = useState('Todos');
   const [currentSaleEmployeeName, setCurrentSaleEmployeeName] = useState<string | null>(null);
 
   // Refs for Barcode Scanner Support
@@ -3018,6 +3162,8 @@ export default function App() {
     }
     setManualTurnEmployeeName('');
     setSelectedTurnEmployeeId(null);
+    setTurnEmployeeSearch('');
+    setTurnEmployeeAreaFilter('Todos');
     setShowTurnEmployeeDialog(true);
   };
 
@@ -3210,6 +3356,25 @@ export default function App() {
                 <div class="row" style="font-size: 10px; padding: 2px 0; border-bottom: 1px dashed #eee;">
                   <span><strong>${dept.name}</strong> (${dept.totalQty} unds)</span>
                   <span>$${Number(dept.totalSales || 0).toFixed(2)}</span>
+                </div>
+              `).join('')}
+              ` : ''}
+
+              ${employeeTurnosSummary.length > 0 ? `
+              <div class="section-title">Servicios por Personal (Turnos)</div>
+              ${employeeTurnosSummary.map((emp: any) => `
+                <div style="font-size: 10px; padding: 4px 0; border-bottom: 1px dashed #eee;">
+                  <div class="row">
+                    <span><strong>${emp.name}</strong></span>
+                    <span><strong>${emp.totalTurns} ${emp.totalTurns === 1 ? 'Turno' : 'Turnos'}</strong></span>
+                  </div>
+                  <div style="font-size: 8px; color: #444; padding-left: 5px; margin-top: 1px;">
+                    Detalle: ${emp.items.map((it: any) => `${it.name} (${it.qty})`).join(', ')}
+                  </div>
+                  <div class="row" style="font-size: 8px; color: #111; padding-left: 5px; margin-top: 1px;">
+                    <span>Monto Recaudado:</span>
+                    <span>$${Number(emp.totalSales || 0).toFixed(2)}</span>
+                  </div>
                 </div>
               `).join('')}
               ` : ''}
@@ -7392,6 +7557,95 @@ export default function App() {
                     )}
                   </div>
 
+                  {/* Servicios por Personal de Trabajo (Turnos) */}
+                  <div className="bg-white rounded-[2rem] border-2 border-gray-100 p-6 shadow-sm">
+                    <div className="flex justify-between items-center mb-6">
+                      <div className="flex items-center gap-2">
+                        <div className="bg-blue-100 p-2 rounded-xl text-blue-600">
+                          <Users size={20} />
+                        </div>
+                        <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">Servicios por Personal de Trabajo (Turnos)</h3>
+                      </div>
+                      <span className="bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1 rounded-full text-[10px] font-black uppercase">
+                        {employeeTurnosSummary.length} Activos
+                      </span>
+                    </div>
+
+                    {employeeTurnosSummary.length > 0 ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {employeeTurnosSummary.map((emp, i) => {
+                          const maxTurnsObj = [...employeeTurnosSummary].sort((a,b) => b.totalTurns - a.totalTurns)[0];
+                          const maxTurns = maxTurnsObj ? maxTurnsObj.totalTurns : 1;
+                          const turnPercentage = (emp.totalTurns / maxTurns) * 100;
+                          
+                          const foundEmpInfo = (employeesList || []).find(e => e.name.toLowerCase().trim() === emp.name.toLowerCase().trim());
+
+                          return (
+                            <div key={i} className="bg-gray-50 p-4 rounded-2xl border border-gray-100 hover:border-blue-300 transition-all flex flex-col justify-between">
+                              <div>
+                                <div className="flex justify-between items-start gap-3">
+                                  <div className="flex items-center gap-3">
+                                    <div className="w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white bg-gray-200 flex items-center justify-center shadow-sm">
+                                      {foundEmpInfo?.photo ? (
+                                        <img src={foundEmpInfo.photo} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                      ) : (
+                                        <span className="font-black text-sm text-blue-700 bg-blue-50 w-full h-full flex items-center justify-center uppercase">
+                                          {emp.name.split(' ').map((n: string) => n[0]).slice(0, 2).join('')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <span className="font-black text-gray-800 text-sm uppercase leading-tight block">{emp.name}</span>
+                                      <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider">
+                                        {foundEmpInfo?.area || 'Personal'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <span className="bg-blue-105 text-blue-800 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide block mb-1">
+                                      {emp.totalTurns} {emp.totalTurns === 1 ? 'Turno' : 'Turnos'}
+                                    </span>
+                                    <span className="font-black text-gray-950 text-xs block">
+                                      Total: ${emp.totalSales.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="mt-4 space-y-1.5 border-t border-gray-100 pt-3">
+                                  <span className="text-[8px] font-black text-gray-400 uppercase tracking-widest block mb-1">Servicios / Productos Prestados:</span>
+                                  <div className="flex flex-wrap gap-1">
+                                    {emp.items.map((item: any, idx: number) => (
+                                      <span key={idx} className="bg-white border border-gray-200 text-gray-700 px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase flex items-center gap-1">
+                                        {item.name} <span className="bg-blue-55 text-blue-700 rounded-md px-1 text-[9px] font-black">x{item.qty}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-4">
+                                <div className="flex justify-between items-center text-[8px] font-black uppercase text-gray-400 tracking-wider mb-1">
+                                  <span>Rendimiento diario</span>
+                                  <span className="text-blue-600">{Math.round(turnPercentage)}%</span>
+                                </div>
+                                <div className="w-full bg-gray-200 h-2 rounded-full overflow-hidden">
+                                  <div 
+                                    className="bg-blue-500 h-full rounded-full transition-all duration-500" 
+                                    style={{ width: `${turnPercentage}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="py-8 text-center text-gray-400 uppercase tracking-widest text-xs font-black bg-gray-50 rounded-2xl border border-dashed border-gray-200">
+                        No hay servicios o turnos asignados a personal en este día
+                      </div>
+                    )}
+                  </div>
+
                   {/* Listado de Movimientos del Día */}
                   <div className="bg-white rounded-[2rem] border-2 border-gray-100 overflow-hidden">
                     <div className="bg-gray-50 p-4 border-b-2 border-gray-100 flex justify-between items-center">
@@ -8310,134 +8564,426 @@ export default function App() {
               exit={{ opacity: 0, y: -20 }}
               className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 p-8 min-h-[500px] sm:min-h-[600px] flex flex-col"
             >
-              <div className="flex justify-between items-center mb-10">
+              {/* Selector de Sub-pestañas: Acceso VS Personal */}
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8 pb-6 border-b-2 border-gray-100">
                 <div>
-                  <h2 className="text-4xl font-black text-red-700 uppercase italic tracking-tighter">Gestión de Usuarios</h2>
-                  <p className="text-gray-400 font-bold uppercase tracking-widest text-[10px] mt-1 italic">Control de acceso y permisos granulares para el personal</p>
+                  <h2 className="text-4xl font-black text-red-700 uppercase italic tracking-tighter">
+                    {userSubTab === 'usuarios' ? 'Gestión de Accesos' : 'Personal de Trabajo'}
+                  </h2>
+                  <p className="text-gray-400 font-bold uppercase tracking-widest text-[10px] mt-1 italic">
+                    {userSubTab === 'usuarios' 
+                      ? 'Control de acceso y permisos granulares para el personal del sistema' 
+                      : 'Registro de información, áreas y fotos de todo tu personal de trabajo'}
+                  </p>
                 </div>
-                <button 
-                  onClick={() => {
-                    setUserMode('nuevo');
-                    setUserForm({
-                      id: 0,
-                      name: '',
-                      username: '',
-                      pin: '',
-                      role: 'cajero',
-                      active: true,
-                      permissions: {
-                        canManageProducts: false,
-                        canManageInventory: false,
-                        canManageCustomers: true,
-                        canViewSales: false,
-                        canDeleteSales: false,
-                        canViewFinances: false,
-                        canPerformCorte: false,
-                        canManageSettings: false,
-                        canManageUsers: false,
-                        canManageSalidas: true,
-                        canEditPrices: false,
-                      }
-                    });
-                    setShowUserDialog(true);
-                  }}
-                  className="bg-red-600 text-white px-8 py-5 rounded-[2rem] font-black hover:bg-red-700 transition-all shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none flex items-center gap-3"
-                >
-                  <Plus size={24} /> NUEVO USUARIO
-                </button>
+                
+                {/* Botones de Cambio de Pestaña */}
+                <div className="flex bg-gray-100 p-1.5 rounded-2xl border border-gray-200">
+                  <button
+                    onClick={() => setUserSubTab('usuarios')}
+                    className={`px-5 py-2.5 rounded-xl font-black uppercase text-xs transition-all flex items-center gap-2 ${
+                      userSubTab === 'usuarios'
+                        ? 'bg-red-600 text-white shadow-md font-black'
+                        : 'text-gray-500 hover:text-gray-800 font-bold'
+                    }`}
+                  >
+                    <Lock size={14} /> Acceso al Sistema
+                  </button>
+                  <button
+                    onClick={() => setUserSubTab('personal')}
+                    className={`px-5 py-2.5 rounded-xl font-black uppercase text-xs transition-all flex items-center gap-2 ${
+                      userSubTab === 'personal'
+                        ? 'bg-red-600 text-white shadow-md font-black'
+                        : 'text-gray-500 hover:text-gray-800 font-bold'
+                    }`}
+                  >
+                    <Briefcase size={14} /> Personal de Trabajo
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                {usersList.map(user => (
-                  <div key={user.id} className="bg-gray-50 border-4 border-gray-100 rounded-[2.5rem] p-8 flex flex-col justify-between group hover:border-yellow-400 transition-all relative overflow-hidden">
-                    {user.role === 'admin' && (
-                       <div className="absolute top-0 right-0 p-3 bg-red-100 text-red-600 rounded-bl-3xl">
-                          <Shield size={16} />
-                       </div>
-                    )}
-                    
-                    <div className="mb-6">
-                      <div className="flex items-center gap-4 mb-4">
-                        <div className="bg-white p-4 rounded-3xl shadow-sm border-2 border-gray-100 text-red-600">
-                          <User size={32} />
-                        </div>
-                        <div>
-                          <h4 className="font-black text-xl text-gray-800 uppercase italic tracking-tighter truncate w-40">{user.name}</h4>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center gap-1">
-                            <Key size={10} /> @{user.username}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        <span className={`text-[9px] font-black px-3 py-1 rounded-full uppercase tracking-widest ${user.role === 'admin' ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>
-                          {user.role}
-                        </span>
-                        <span className={`text-[9px] font-black px-3 py-1 rounded-full uppercase tracking-widest ${user.active ? 'bg-green-100 text-green-600' : 'bg-gray-200 text-gray-500'}`}>
-                          {user.active ? 'Activo' : 'Suspendido'}
-                        </span>
-                      </div>
+              {/* Subpestaña 1: Usuarios con Acceso */}
+              {userSubTab === 'usuarios' && (
+                <div className="flex-1 flex flex-col">
+                  {/* Encabezado original con botón de Nuevo Usuario */}
+                  <div className="flex justify-between items-center mb-10">
+                    <div>
+                      <h3 className="text-2xl font-black text-gray-800 uppercase italic tracking-tighter">Usuarios Registrados</h3>
+                      <p className="text-gray-400 text-xs font-bold uppercase tracking-wider">Cajeros e instructores con PIN asignado</p>
                     </div>
+                    <button 
+                      onClick={() => {
+                        setUserMode('nuevo');
+                        setUserForm({
+                          id: 0,
+                          name: '',
+                          username: '',
+                          pin: '',
+                          role: 'cajero',
+                          active: true,
+                          permissions: {
+                            canManageProducts: false,
+                            canManageInventory: false,
+                            canManageCustomers: true,
+                            canViewSales: false,
+                            canDeleteSales: false,
+                            canViewFinances: false,
+                            canPerformCorte: false,
+                            canManageSettings: false,
+                            canManageUsers: false,
+                            canManageSalidas: true,
+                            canEditPrices: false,
+                          }
+                        });
+                        setShowUserDialog(true);
+                      }}
+                      className="bg-red-600 text-white px-8 py-5 rounded-[2rem] font-black hover:bg-red-700 transition-all shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none flex items-center gap-3"
+                    >
+                      <Plus size={24} /> NUEVO USUARIO
+                    </button>
+                  </div>
 
-                    <div className="space-y-4">
-                      <div className="bg-white rounded-2xl p-4 border-2 border-gray-100">
-                        <h5 className="text-[8px] font-black uppercase tracking-[0.2em] text-gray-400 mb-3 italic">Permisos Activos:</h5>
-                        <div className="flex flex-wrap gap-1">
-                          {Object.entries(user.permissions).filter(([_, val]) => val).slice(0, 4).map(([key]) => (
-                             <span key={key} className="bg-gray-100 px-2 py-0.5 rounded text-[8px] font-bold text-gray-500 uppercase">
-                               {key.replace('can', '').replace(/([A-Z])/g, ' $1')}
-                             </span>
-                          ))}
-                          {Object.values(user.permissions).filter(v => v).length > 4 && (
-                             <span className="text-[8px] font-black text-red-400 ml-1">+{Object.values(user.permissions).filter(v => v).length - 4} más</span>
-                          )}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                    {usersList.map(user => (
+                      <div key={user.id} className="bg-gray-50 border-4 border-gray-100 rounded-[2.5rem] p-8 flex flex-col justify-between group hover:border-yellow-400 transition-all relative overflow-hidden">
+                        {user.role === 'admin' && (
+                          <div className="absolute top-0 right-0 p-3 bg-red-100 text-red-600 rounded-bl-3xl">
+                            <Shield size={16} />
+                          </div>
+                        )}
+                        
+                        <div className="mb-6">
+                          <div className="flex items-center gap-4 mb-4">
+                            <div className="bg-white p-4 rounded-3xl shadow-sm border-2 border-gray-100 text-red-600">
+                              <User size={32} />
+                            </div>
+                            <div>
+                              <h4 className="font-black text-xl text-gray-800 uppercase italic tracking-tighter truncate w-40">{user.name}</h4>
+                              <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest flex items-center gap-1">
+                                <Key size={10} /> @{user.username}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <span className={`text-[9px] font-black px-3 py-1 rounded-full uppercase tracking-widest ${user.role === 'admin' ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>
+                              {user.role}
+                            </span>
+                            <span className={`text-[9px] font-black px-3 py-1 rounded-full uppercase tracking-widest ${user.active ? 'bg-green-100 text-green-600' : 'bg-gray-200 text-gray-500'}`}>
+                              {user.active ? 'Activo' : 'Suspendido'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="bg-white rounded-2xl p-4 border-2 border-gray-100">
+                            <h5 className="text-[8px] font-black uppercase tracking-[0.2em] text-gray-400 mb-3 italic">Permisos Activos:</h5>
+                            <div className="flex flex-wrap gap-1">
+                              {Object.entries(user.permissions).filter(([_, val]) => val).slice(0, 4).map(([key]) => (
+                                <span key={key} className="bg-gray-100 px-2 py-0.5 rounded text-[8px] font-bold text-gray-500 uppercase">
+                                  {key.replace('can', '').replace(/([A-Z])/g, ' $1')}
+                                </span>
+                              ))}
+                              {Object.values(user.permissions).filter(v => v).length > 4 && (
+                                <span className="text-[8px] font-black text-red-400 ml-1">+{Object.values(user.permissions).filter(v => v).length - 4} más</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex gap-2">
+                            <button 
+                              onClick={() => {
+                                setUserMode('editar');
+                                setUserForm(user);
+                                setShowUserDialog(true);
+                              }}
+                              className="flex-1 bg-white border-2 border-gray-200 py-4 rounded-2xl font-black text-xs uppercase text-gray-700 hover:bg-yellow-400 hover:border-yellow-500 hover:text-red-700 transition-all flex items-center justify-center gap-2"
+                            >
+                              <Shield size={16} /> Configurar Acceso
+                            </button>
+                            {(currentUser?.role === 'admin' || currentUser?.permissions.canManageUsers) && user.role !== 'admin' && (
+                              <button 
+                                onClick={() => deleteUser(user.id)}
+                                className="w-14 bg-red-50 border-2 border-red-100 rounded-2xl flex items-center justify-center text-red-650 hover:bg-red-600 hover:text-white hover:border-red-700 transition-all shadow-sm"
+                                title="Eliminar Usuario"
+                              >
+                                <Trash2 size={20} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
+                    ))}
 
-                      <div className="flex gap-2">
-                        <button 
-                           onClick={() => {
-                             setUserMode('editar');
-                             setUserForm(user);
-                             setShowUserDialog(true);
-                           }}
-                           className="flex-1 bg-white border-2 border-gray-200 py-4 rounded-2xl font-black text-xs uppercase text-gray-700 hover:bg-yellow-400 hover:border-yellow-500 hover:text-red-700 transition-all flex items-center justify-center gap-2"
-                         >
-                           <Shield size={16} /> Configurar Acceso
-                         </button>
-                         {(currentUser?.role === 'admin' || currentUser?.permissions.canManageUsers) && user.role !== 'admin' && (
-                           <button 
-                             onClick={() => deleteUser(user.id)}
-                             className="w-14 bg-red-50 border-2 border-red-100 rounded-2xl flex items-center justify-center text-red-600 hover:bg-red-600 hover:text-white hover:border-red-700 transition-all shadow-sm"
-                             title="Eliminar Usuario"
-                           >
-                             <Trash2 size={20} />
-                           </button>
-                         )}
+                    {/* Card Vacía / Invitar */}
+                    <div 
+                      onClick={() => {
+                        setUserMode('nuevo');
+                        setShowUserDialog(true);
+                      }}
+                      className="bg-white border-4 border-dashed border-gray-200 rounded-[2.5rem] p-8 flex flex-col items-center justify-center text-center cursor-pointer hover:border-red-300 hover:bg-red-50 transition-all group lg:min-h-[300px]"
+                    >
+                      <div className="bg-gray-50 p-6 rounded-full text-gray-300 group-hover:scale-110 group-hover:text-red-300 transition-all mb-4">
+                        <Plus size={48} />
                       </div>
+                      <p className="font-black text-gray-300 uppercase tracking-widest text-xs group-hover:text-red-400">Añadir otro cajero</p>
                     </div>
                   </div>
-                ))}
-
-                {/* Card Vacía / Invitar */}
-                <div 
-                  onClick={() => {
-                    setUserMode('nuevo');
-                    setShowUserDialog(true);
-                  }}
-                  className="bg-white border-4 border-dashed border-gray-200 rounded-[2.5rem] p-8 flex flex-col items-center justify-center text-center cursor-pointer hover:border-red-300 hover:bg-red-50 transition-all group"
-                >
-                   <div className="bg-gray-50 p-6 rounded-full text-gray-300 group-hover:scale-110 group-hover:text-red-300 transition-all mb-4">
-                      <Plus size={48} />
-                   </div>
-                   <p className="font-black text-gray-300 uppercase tracking-widest text-xs group-hover:text-red-400">Añadir otro cajero</p>
                 </div>
-              </div>
+              )}
 
-              <div className="mt-auto pt-10 text-center">
-                 <button 
+              {/* Subpestaña 2: Personal de Trabajo */}
+              {userSubTab === 'personal' && (
+                <div className="flex-1 flex flex-col">
+                  {/* Barra de Filtros y Acciones */}
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+                    <div className="flex flex-wrap items-center gap-3 flex-1">
+                      {/* Campo de Búsqueda */}
+                      <div className="relative flex-1 min-w-[200px]">
+                        <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                        <input 
+                          type="text"
+                          placeholder="Buscar personal..."
+                          value={employeeSearch}
+                          onChange={(e) => setEmployeeSearch(e.target.value)}
+                          className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl pl-12 pr-4 py-4 font-bold text-xs text-gray-700 outline-none focus:border-yellow-400 transition-all"
+                        />
+                      </div>
+                      
+                      {/* Dropdown de Filtrar por Área */}
+                      <select 
+                        value={selectedAreaFilter}
+                        onChange={(e) => setSelectedAreaFilter(e.target.value)}
+                        className="bg-gray-50 border-2 border-gray-100 rounded-xl px-4 py-4 font-black uppercase text-[10px] tracking-wider text-gray-600 outline-none"
+                      >
+                        <option value="Todos">Todas las Áreas</option>
+                        {employeeAreas.map(area => (
+                          <option key={area} value={area}>{area}</option>
+                        ))}
+                      </select>
+
+                      {/* Botón Gestión de Áreas */}
+                      <button 
+                        onClick={() => setShowAreaManager(!showAreaManager)}
+                        className={`border-2 p-4 rounded-xl font-black text-[10px] uppercase tracking-wider flex items-center gap-2 transition-all ${
+                          showAreaManager 
+                            ? 'bg-yellow-50 text-yellow-750 border-yellow-400' 
+                            : 'bg-white text-gray-500 border-gray-200'
+                        }`}
+                      >
+                        <Tag size={14} /> {showAreaManager ? 'Cerrar Áreas' : 'Gestionar Áreas'}
+                      </button>
+                    </div>
+
+                    {/* Registrar nuevo Empleado Button */}
+                    <button 
+                      onClick={() => {
+                        setEmployeeMode('nuevo');
+                        setEmployeeForm({
+                          id: 0,
+                          name: '',
+                          phone: '',
+                          address: '',
+                          photo: null,
+                          area: employeeAreas[0] || 'Caja',
+                          active: true
+                        });
+                        setShowEmployeeDialog(true);
+                      }}
+                      className="bg-yellow-400 text-red-750 font-black hover:bg-yellow-500 transition-all border-4 border-yellow-300 hover:border-yellow-400 px-6 py-4 rounded-3xl flex items-center justify-center gap-2 text-xs uppercase shadow-sm"
+                    >
+                      <Plus size={20} /> REGISTRAR EMPLEADO
+                    </button>
+                  </div>
+
+                  {/* Panel de Gestión de Áreas */}
+                  <AnimatePresence>
+                    {showAreaManager && (
+                      <motion.div 
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="bg-gray-50 rounded-3xl border-2 border-gray-200 p-6 mb-8 text-left overflow-hidden"
+                      >
+                        <div className="flex justify-between items-center mb-4">
+                          <h4 className="text-sm font-black text-gray-800 uppercase italic tracking-tighter flex items-center gap-2">
+                            <Tag size={16} className="text-yellow-600" /> Libertad de Crear Áreas de Trabajo
+                          </h4>
+                          <button 
+                            onClick={() => setShowAreaManager(false)}
+                            className="text-gray-400 hover:text-gray-600 text-xs font-black uppercase"
+                          >
+                            [Cerrar]
+                          </button>
+                        </div>
+                        
+                        <div className="flex flex-wrap gap-2 mb-6">
+                          {employeeAreas.map((area) => {
+                            const count = employeesList.filter(emp => emp.area === area).length;
+                            return (
+                              <div key={area} className="bg-white border-2 border-gray-100 rounded-xl px-4 py-2 flex items-center gap-3">
+                                <div>
+                                  <span className="font-black text-gray-700 text-xs uppercase block">{area}</span>
+                                  <span className="text-[9px] font-bold text-gray-400 leading-none">{count} {count === 1 ? 'empleado' : 'empleados'}</span>
+                                </div>
+                                
+                                {employeeAreas.length > 1 && (
+                                  <button
+                                    onClick={() => {
+                                      if (count > 0) {
+                                        showMessage(`No se puede eliminar el área "${area}" porque tiene empleados asignados.`, 'error');
+                                        return;
+                                      }
+                                      setConfirmDialog({
+                                        text: `¿Estás seguro de que deseas eliminar permanentemente el área "${area}"?`,
+                                        onConfirm: () => {
+                                          setEmployeeAreas(prev => prev.filter(a => a !== area));
+                                          showMessage('Área de trabajo eliminada', 'success');
+                                        }
+                                      });
+                                    }}
+                                    className="text-red-500 hover:text-white hover:bg-red-500 w-5 h-5 flex items-center justify-center rounded-md transition-all font-black text-[10px]"
+                                    title="Eliminar Área"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex gap-2 max-w-sm">
+                          <input 
+                            type="text"
+                            placeholder="Ej: Cocina, Entrega, Limpieza..."
+                            value={newAreaName}
+                            onChange={(e) => setNewAreaName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (!newAreaName.trim()) return;
+                                const normalized = newAreaName.trim();
+                                if (employeeAreas.map(a => a.toLowerCase()).includes(normalized.toLowerCase())) {
+                                  showMessage('Esta área ya existe', 'error');
+                                  return;
+                                }
+                                setEmployeeAreas(prev => [...prev, normalized]);
+                                setNewAreaName('');
+                                showMessage(`Área "${normalized}" creada correctamente`, 'success');
+                              }
+                            }}
+                            className="flex-1 bg-white border-2 border-gray-100 rounded-xl p-2 font-bold text-xs uppercase outline-none focus:border-yellow-400"
+                          />
+                          <button 
+                            onClick={() => {
+                              if (!newAreaName.trim()) {
+                                showMessage('Indique el nombre del área', 'error');
+                                return;
+                              }
+                              const normalized = newAreaName.trim();
+                              if (employeeAreas.map(a => a.toLowerCase()).includes(normalized.toLowerCase())) {
+                                showMessage('Esta área ya existe', 'error');
+                                return;
+                              }
+                              setEmployeeAreas(prev => [...prev, normalized]);
+                              setNewAreaName('');
+                              showMessage(`Área "${normalized}" creada correctamente`, 'success');
+                            }}
+                            className="bg-yellow-400 text-red-750 px-4 py-2 rounded-xl font-black text-xs uppercase border border-yellow-500 hover:bg-yellow-500 transition-all"
+                          >
+                            + CREAR ÁREA
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Grid de Empleados */}
+                  {filteredEmployees.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
+                      {filteredEmployees.map((emp) => (
+                        <div 
+                          key={emp.id} 
+                          className={`bg-gray-50 border-4 rounded-[2.5rem] p-8 flex flex-col justify-between group hover:border-yellow-400 transition-all relative overflow-hidden ${
+                            emp.active ? 'border-gray-100' : 'border-gray-200 opacity-60'
+                          }`}
+                        >
+                          <div className="absolute top-0 right-0 py-3 px-4 bg-yellow-50 text-yellow-750 rounded-bl-3xl border-l border-b border-yellow-100 text-[10px] font-black uppercase tracking-wider">
+                            {emp.area}
+                          </div>
+
+                          <div className="mb-6 flex items-start gap-4">
+                            {/* Foto del Empleado */}
+                            <div className="w-20 h-20 rounded-3xl overflow-hidden shrink-0 border-2 border-white shadow-md bg-white flex items-center justify-center text-gray-350">
+                              {emp.photo ? (
+                                <img src={emp.photo} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                              ) : (
+                                <div className="font-black text-xl text-yellow-600 bg-yellow-50 w-full h-full flex items-center justify-center uppercase select-none">
+                                  {emp.name.split(' ').map((n) => n[0]).slice(0, 2).join('')}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <h4 className="font-black text-lg text-gray-800 uppercase italic tracking-tighter truncate leading-tight mb-2" title={emp.name}>
+                                {emp.name}
+                              </h4>
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-bold text-gray-500 uppercase flex items-center gap-1.5 truncate">
+                                  <Phone size={11} className="text-gray-400 shrink-0" />
+                                  <span>{emp.phone || 'Sin número'}</span>
+                                </p>
+                                <p className="text-[10px] font-bold text-gray-500 uppercase flex items-start gap-1.5 line-clamp-2" title={emp.address}>
+                                  <MapPin size={11} className="text-gray-400 shrink-0 mt-0.5" />
+                                  <span>{emp.address || 'Sin dirección'}</span>
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Acciones del Empleado */}
+                          <div className="space-y-4">
+                            <div className="flex gap-2">
+                              <button 
+                                onClick={() => {
+                                  setEmployeeMode('editar');
+                                  setEmployeeForm(emp);
+                                  setShowEmployeeDialog(true);
+                                }}
+                                className="flex-1 bg-white border-2 border-gray-200 py-4 rounded-xl font-black text-xs uppercase text-gray-700 hover:bg-yellow-400 hover:border-yellow-500 hover:text-red-750 transition-all flex items-center justify-center gap-2"
+                              >
+                                <Briefcase size={14} /> Editar Personal
+                              </button>
+                              <button 
+                                onClick={() => deleteEmployee(emp.id)}
+                                className="w-14 bg-red-50 border-2 border-red-100 rounded-xl flex items-center justify-center text-red-650 hover:bg-red-600 hover:text-white hover:border-red-750 transition-all"
+                              >
+                                <Trash2 size={18} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex-1 bg-gray-50 rounded-[2.5rem] border-4 border-dashed border-gray-100 p-12 flex flex-col items-center justify-center text-center">
+                      <Briefcase size={64} className="text-gray-300 mb-4" />
+                      <h5 className="font-black text-gray-400 uppercase tracking-widest text-sm">No hay personal registrado</h5>
+                      <p className="text-xs font-bold text-gray-400 max-w-sm mt-1">
+                        {employeeSearch || selectedAreaFilter !== 'Todos'
+                          ? 'Intente modificar los términos de búsqueda o los filtros actuales.'
+                          : 'Registre los detalles de sus empleados con fotos, áreas personalizadas y números de contacto para mantener un control organizativo.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-auto pt-10 text-center flex flex-col sm:flex-row justify-center items-center gap-4">
+                <button 
                   onClick={() => setCurrentView('ventas')}
-                  className="bg-green-500 text-white px-12 py-5 rounded-3xl font-black text-xl shadow-[0_8px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all"
+                  className="bg-green-500 text-white px-12 py-5 rounded-3xl font-black text-xl shadow-[0_8px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all w-full sm:w-auto"
                 >
                   VOLVER A VENTAS
                 </button>
@@ -9303,6 +9849,167 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Modal de Gestión de Personal */}
+      <AnimatePresence>
+        {showEmployeeDialog && (
+          <div className="fixed inset-0 z-[500] flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 bg-blue-950/80 backdrop-blur-sm"
+              onClick={() => setShowEmployeeDialog(false)}
+            />
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white rounded-[3rem] border-4 border-yellow-400 w-full max-w-2xl relative z-10 shadow-2xl overflow-hidden"
+            >
+              <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-6 flex justify-between items-center text-white">
+                <div className="flex items-center gap-3">
+                  <Briefcase size={24} />
+                  <h3 className="text-2xl font-black uppercase italic tracking-tighter">
+                    {employeeMode === 'nuevo' ? 'Registrar Nuevo Empleado' : `Editar Empleado: ${employeeForm.name}`}
+                  </h3>
+                </div>
+                <button onClick={() => setShowEmployeeDialog(false)}>
+                  <X size={28} />
+                </button>
+              </div>
+
+              <div className="p-8 max-h-[70vh] overflow-y-auto custom-scrollbar">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block font-bold">Nombre Completo</label>
+                    <input 
+                      type="text" 
+                      value={employeeForm.name}
+                      onChange={(e) => setEmployeeForm({...employeeForm, name: e.target.value})}
+                      className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-yellow-500 transition-all uppercase"
+                      placeholder="Juan Pérez"
+                    />
+                  </div>
+                  
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block font-bold">Número de Teléfono</label>
+                    <input 
+                      type="text" 
+                      value={employeeForm.phone}
+                      onChange={(e) => setEmployeeForm({...employeeForm, phone: e.target.value})}
+                      className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-yellow-500 transition-all"
+                      placeholder="809-555-1234"
+                    />
+                  </div>
+
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block font-bold">Dirección de Habitación</label>
+                    <input 
+                      type="text" 
+                      value={employeeForm.address}
+                      onChange={(e) => setEmployeeForm({...employeeForm, address: e.target.value})}
+                      className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-yellow-500 transition-all uppercase"
+                      placeholder="Calle Duarte #45, Santo Domingo"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block font-bold">Área de Trabajo</label>
+                    <select 
+                      value={employeeForm.area}
+                      onChange={(e) => setEmployeeForm({...employeeForm, area: e.target.value})}
+                      className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-yellow-500 transition-all"
+                    >
+                      {employeeAreas.map((area) => (
+                        <option key={area} value={area}>{area}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block font-bold">Foto (Subir Archivo o pegue URL)</label>
+                    <div className="flex gap-2">
+                      <label className="cursor-pointer bg-gray-100 border-2 border-gray-200 text-gray-600 hover:bg-gray-205 hover:bg-gray-200 transition-all px-4 py-3 rounded-xl font-bold text-xs uppercase flex items-center justify-center gap-1">
+                        <Upload size={14} />
+                        <span>Subir</span>
+                        <input 
+                          type="file" 
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              const reader = new FileReader();
+                              reader.onload = (loadEv) => {
+                                const result = loadEv.target?.result as string;
+                                setEmployeeForm({...employeeForm, photo: result});
+                              };
+                              reader.readAsDataURL(file);
+                            }
+                          }}
+                        />
+                      </label>
+                      <input 
+                        type="text" 
+                        value={employeeForm.photo && !employeeForm.photo.startsWith('data:') ? employeeForm.photo : ''}
+                        onChange={(e) => setEmployeeForm({...employeeForm, photo: e.target.value || null})}
+                        placeholder="Pegar URL de foto..."
+                        className="flex-1 bg-gray-50 border-2 border-gray-100 rounded-xl p-2 font-bold text-xs text-gray-800 outline-none focus:border-yellow-500 transition-all"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center justify-center border-2 border-dashed border-gray-200 rounded-2xl p-4 bg-gray-50 mb-4">
+                  <span className="text-[9px] font-black uppercase text-gray-400 tracking-widest mb-2 font-bold">Vista Previa de la Foto</span>
+                  {employeeForm.photo ? (
+                    <div className="relative w-28 h-28 rounded-full border-4 border-yellow-400 overflow-hidden shadow-md">
+                      <img src={employeeForm.photo} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      <button 
+                        onClick={() => setEmployeeForm({...employeeForm, photo: null})}
+                        className="absolute bottom-0 inset-x-0 bg-red-650 bg-red-600 hover:bg-red-700 text-white font-bold text-[9px] uppercase py-1"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-24 h-24 rounded-full bg-gray-200 border-2 border-gray-300 flex items-center justify-center text-gray-400">
+                      <User size={40} />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 bg-gray-50 p-4 rounded-2xl border-2 border-gray-100">
+                   <input 
+                     type="checkbox" 
+                     id="emp-active"
+                     checked={employeeForm.active}
+                     onChange={(e) => setEmployeeForm({...employeeForm, active: e.target.checked})}
+                     className="w-5 h-5 rounded border-gray-300 text-yellow-600"
+                   />
+                   <label htmlFor="emp-active" className="text-xs font-black uppercase text-gray-700 cursor-pointer italic">Empleado activo actualmente en el listado</label>
+                </div>
+              </div>
+
+              <div className="p-8 bg-gray-50 flex gap-4">
+                <button 
+                  onClick={() => setShowEmployeeDialog(false)}
+                  className="flex-1 py-4 bg-white border-2 border-gray-200 rounded-2xl font-black text-gray-400 uppercase tracking-widest hover:bg-gray-100 transition-all"
+                >
+                  Cancelar
+                </button>
+                <button 
+                  onClick={saveEmployee}
+                  className="flex-[2] py-4 bg-yellow-400 text-red-700 rounded-2xl font-black text-xl shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
+                >
+                  <Save size={24} /> {employeeMode === 'nuevo' ? 'REGISTRAR EMPLEADO' : 'GUARDAR CAMBIOS'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* 6. MODAL DE COBRO (ESTILO IMAGEN) */}
       <AnimatePresence>
         {isCheckoutOpen && (
@@ -10136,63 +10843,131 @@ export default function App() {
               <div className="bg-gradient-to-r from-blue-600 to-blue-400 p-8 text-white relative text-center">
                 <Ticket size={48} className="mx-auto mb-4 opacity-50" />
                 <h3 className="text-3xl font-black uppercase italic tracking-tighter">Asignar Turno</h3>
-                <p className="font-bold opacity-80">Escriba o seleccione el empleado responsable</p>
+                <p className="font-bold opacity-80">Seleccione un empleado de su Personal de Trabajo</p>
               </div>
 
-              <div className="p-8 space-y-6">
-                <div>
-                  <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-2">Nombre del Empleado</label>
-                  <input 
-                    type="text"
-                    value={manualTurnEmployeeName}
-                    onChange={(e) => {
-                      setManualTurnEmployeeName(e.target.value);
-                      setSelectedTurnEmployeeId(null);
-                    }}
-                    placeholder="Escriba el nombre aquí..."
-                    className="w-full bg-gray-50 border-2 border-gray-200 rounded-2xl p-4 font-bold text-gray-800 focus:border-blue-500 outline-none transition-all shadow-sm"
-                    autoFocus
-                  />
-                </div>
+              {(() => {
+                const modalFilteredEmployees = (employeesList || []).filter(emp => {
+                  const matchesSearch = (emp.name || '').toLowerCase().includes(turnEmployeeSearch.toLowerCase()) ||
+                                        (emp.phone || '').toLowerCase().includes(turnEmployeeSearch.toLowerCase());
+                  const matchesArea = turnEmployeeAreaFilter === 'Todos' || emp.area === turnEmployeeAreaFilter;
+                  return matchesSearch && matchesArea && emp.active;
+                });
 
-                <div className="space-y-3">
-                  <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-2">O seleccione del personal:</label>
-                  <div className="grid grid-cols-2 gap-3 max-h-48 overflow-y-auto p-1 custom-scrollbar">
-                    {(Array.isArray(usersList) ? usersList : []).map(user => (
-                      <button
-                        key={user.id}
-                        onClick={() => {
-                          setSelectedTurnEmployeeId(user.id);
-                          setManualTurnEmployeeName(user.name);
-                        }}
-                        className={`p-3 rounded-xl border-2 transition-all font-bold text-sm ${
-                          selectedTurnEmployeeId === user.id 
-                          ? 'bg-blue-50 border-blue-500 text-blue-700 shadow-inner' 
-                          : 'bg-white border-gray-100 text-gray-600 hover:border-blue-200'
-                        }`}
+                return (
+                  <>
+                    <div className="p-8 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-2">Nombre del Empleado Responsable</label>
+                        <input 
+                          type="text"
+                          value={manualTurnEmployeeName}
+                          onChange={(e) => {
+                            setManualTurnEmployeeName(e.target.value);
+                            setSelectedTurnEmployeeId(null);
+                          }}
+                          placeholder="Escriba o seleccione un empleado abajo..."
+                          className="w-full bg-gray-50 border-2 border-gray-200 rounded-2xl p-4 font-bold text-gray-800 focus:border-blue-500 outline-none transition-all shadow-sm uppercase"
+                          autoFocus
+                        />
+                      </div>
+
+                      {/* Buscador y filtro rápido por área */}
+                      {employeesList.length > 0 && (
+                        <div className="space-y-3">
+                          <div className="flex gap-2">
+                            <div className="relative flex-1">
+                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                              <input 
+                                type="text"
+                                placeholder="Buscar por nombre..."
+                                value={turnEmployeeSearch}
+                                onChange={(e) => setTurnEmployeeSearch(e.target.value)}
+                                className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-gray-700 outline-none focus:border-blue-500"
+                              />
+                            </div>
+                            
+                            <select 
+                              value={turnEmployeeAreaFilter}
+                              onChange={(e) => setTurnEmployeeAreaFilter(e.target.value)}
+                              className="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-[10px] font-black uppercase text-gray-600 outline-none"
+                            >
+                              <option value="Todos">Todas las Áreas</option>
+                              {employeeAreas.map(area => (
+                                <option key={area} value={area}>{area}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-1">Seleccione del Personal de Trabajo:</label>
+                          <div className="grid grid-cols-2 gap-3 max-h-56 overflow-y-auto p-1 custom-scrollbar">
+                            {modalFilteredEmployees.map(emp => (
+                              <button
+                                key={emp.id}
+                                onClick={() => {
+                                  setSelectedTurnEmployeeId(emp.id);
+                                  setManualTurnEmployeeName(emp.name);
+                                }}
+                                className={`p-3 rounded-2xl border-2 transition-all flex items-center gap-3 text-left ${
+                                  selectedTurnEmployeeId === emp.id 
+                                  ? 'bg-blue-50 border-blue-500 text-blue-800 shadow-inner' 
+                                  : 'bg-white border-gray-100 text-gray-700 hover:border-blue-200'
+                                }`}
+                              >
+                                <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 border-2 border-white bg-gray-100 flex items-center justify-center">
+                                  {emp.photo ? (
+                                    <img src={emp.photo} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                  ) : (
+                                    <span className="font-black text-xs text-blue-600 bg-blue-50 w-full h-full flex items-center justify-center uppercase">
+                                      {emp.name.split(' ').map((n) => n[0]).slice(0, 2).join('')}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-black text-xs uppercase truncate leading-tight" title={emp.name}>{emp.name}</p>
+                                  <span className="text-[9px] font-bold text-gray-455 text-blue-600 uppercase tracking-wider">{emp.area}</span>
+                                </div>
+                              </button>
+                            ))}
+
+                            {modalFilteredEmployees.length === 0 && (
+                              <div className="col-span-2 py-6 text-center text-[10px] font-black uppercase text-gray-400 tracking-widest bg-gray-50 rounded-xl border border-dashed border-gray-200">
+                                Ningún empleado coincide
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {employeesList.length === 0 && (
+                        <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 text-center text-amber-800">
+                          <p className="text-xs font-black uppercase tracking-wider mb-1">¡No tiene personal registrado!</p>
+                          <p className="text-[10px] font-bold leading-normal">
+                            Puede registrar su equipo con fotos y áreas organizacionales en 
+                            <strong className="block mt-1">PANEL DE USUARIOS &gt; PERSONAL DE TRABAJO</strong>
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-8 bg-gray-50 border-t-2 border-gray-100 flex gap-4">
+                      <button 
+                        onClick={() => setShowTurnEmployeeDialog(false)}
+                        className="flex-1 py-4 rounded-2xl font-black uppercase tracking-widest text-gray-400 hover:text-gray-600 transition-all font-bold"
                       >
-                        {user.name}
+                        Cancelar
                       </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-8 bg-gray-50 border-t-2 border-gray-100 flex gap-4">
-                <button 
-                  onClick={() => setShowTurnEmployeeDialog(false)}
-                  className="flex-1 py-4 rounded-2xl font-black uppercase tracking-widest text-gray-400 hover:text-gray-600 transition-all font-bold"
-                >
-                  Cancelar
-                </button>
-                <button 
-                  onClick={handleConfirmGenerateTurn}
-                  disabled={isProcessingTurn || !manualTurnEmployeeName.trim()}
-                  className={`flex-1 ${isProcessingTurn || !manualTurnEmployeeName.trim() ? 'bg-gray-400 cursor-not-allowed shadow-none translate-y-1' : 'bg-blue-600 shadow-[0_5px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none'} text-white py-4 rounded-2xl font-black uppercase tracking-widest transition-all`}
-                >
-                  {isProcessingTurn ? 'Generando...' : 'Generar Turno'}
-                </button>
-              </div>
+                      <button 
+                        onClick={handleConfirmGenerateTurn}
+                        disabled={isProcessingTurn || !manualTurnEmployeeName.trim()}
+                        className={`flex-1 ${isProcessingTurn || !manualTurnEmployeeName.trim() ? 'bg-gray-400 cursor-not-allowed shadow-none translate-y-1' : 'bg-blue-600 shadow-[0_5px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none'} text-white py-4 rounded-2xl font-black uppercase tracking-widest transition-all`}
+                      >
+                        {isProcessingTurn ? 'Generando...' : 'Generar Turno'}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </motion.div>
           </motion.div>
         )}
