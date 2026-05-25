@@ -2489,13 +2489,55 @@ export default function App() {
     showMessage('Cotización eliminada', 'info');
   };
 
-  const handlePrintQuotation = (quot: Quotation) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      showMessage('Por favor, permite las ventanas emergentes para imprimir', 'error');
-      return;
-    }
+  const printHTML = (html: string) => {
+    try {
+      // Use hidden iframe for printing to avoid popup blockers and UI hangs
+      let printFrame = document.getElementById('print-iframe') as HTMLIFrameElement;
+      if (!printFrame) {
+        printFrame = document.createElement('iframe');
+        printFrame.id = 'print-iframe';
+        printFrame.style.position = 'fixed';
+        printFrame.style.right = '100vw';
+        printFrame.style.bottom = '100vh';
+        printFrame.style.width = '0';
+        printFrame.style.height = '0';
+        printFrame.style.border = 'none';
+        document.body.appendChild(printFrame);
+      }
 
+      const doc = printFrame.contentWindow?.document || printFrame.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(html);
+        doc.close();
+        
+        // Fast, instant trigger (80ms delay minimizes hardware spool latency)
+        setTimeout(() => {
+          try {
+            printFrame.contentWindow?.focus();
+            printFrame.contentWindow?.print();
+          } catch (e) {
+            console.error("Iframe print error:", e);
+            // Fallback to traditional window if iframe is blocked
+            const fallbackWindow = window.open('', '_blank');
+            if (fallbackWindow) {
+              fallbackWindow.document.write(html);
+              fallbackWindow.document.close();
+            }
+          }
+        }, 80);
+      }
+    } catch (err) {
+      console.error("Print utility error:", err);
+      const fallbackWindow = window.open('', '_blank');
+      if (fallbackWindow) {
+        fallbackWindow.document.write(html);
+        fallbackWindow.document.close();
+      }
+    }
+  };
+
+  const handlePrintQuotation = (quot: Quotation) => {
     const size = ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
@@ -2588,10 +2630,10 @@ export default function App() {
             <tbody>
               ${quot.items.map(item => `
                 <tr>
-                  <td>${item.name}</td>
-                  <td style="text-align: center;">${item.quantity}</td>
-                  <td style="text-align: right;">$${item.price.toFixed(2)}</td>
-                  <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
+                   <td>${item.name}</td>
+                   <td style="text-align: center;">${item.quantity}</td>
+                   <td style="text-align: right;">$${item.price.toFixed(2)}</td>
+                   <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -2623,19 +2665,11 @@ export default function App() {
           <div style="text-align: center; margin-top: 50px; font-size: 10px; color: #666;">
             Generado por Y.G Facturación - ${new Date().toLocaleString()}
           </div>
-
-          <script>
-            setTimeout(() => {
-              window.print();
-              window.close();
-            }, 600);
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHTML(html);
   };
 
   const convertQuotationToCart = (quotation: Quotation) => {
@@ -2941,9 +2975,6 @@ export default function App() {
   };
 
   const handlePrintCashOut = (co: CashOut) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     const size = ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
@@ -3015,140 +3046,98 @@ export default function App() {
             SISTEMA DE GESTIÓN Y.G FACTURACIÓN<br>
             ¡Control y Transparencia!
           </div>
-          <script>
-            setTimeout(() => {
-              window.print();
-              window.close();
-            }, 500);
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHTML(html);
   };
 
   const handlePrintTurnTicket = (account: OpenAccount) => {
     if (!account) return;
     
     try {
-      // Use hidden iframe for printing to avoid popup blockers and UI hangs
-      let printFrame = document.getElementById('print-iframe') as HTMLIFrameElement;
-      if (!printFrame) {
-        printFrame = document.createElement('iframe');
-        printFrame.id = 'print-iframe';
-        printFrame.style.position = 'fixed';
-        printFrame.style.right = '100%';
-        printFrame.style.bottom = '100%';
-        printFrame.style.width = '0';
-        printFrame.style.height = '0';
-        printFrame.style.border = 'none';
-        document.body.appendChild(printFrame);
-      }
-
       const size = ticketConfig.printSize || '80mm';
-    const isOffice = size === 'office';
-    const width = isOffice ? '210mm' : size;
-    const padding = isOffice ? '20mm' : '5mm';
-    
-    let fontMultiplier = 1;
-    if (ticketConfig.fontSize === 'sm') fontMultiplier = 0.8;
-    if (ticketConfig.fontSize === 'lg') fontMultiplier = 1.25;
+      const isOffice = size === 'office';
+      const width = isOffice ? '210mm' : size;
+      const padding = isOffice ? '20mm' : '5mm';
+      
+      let fontMultiplier = 1;
+      if (ticketConfig.fontSize === 'sm') fontMultiplier = 0.8;
+      if (ticketConfig.fontSize === 'lg') fontMultiplier = 1.25;
 
-    const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
-    const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
+      const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
+      const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
 
-    const html = `
-      <html>
-        <head>
-          <title>Ticket de Turno - #${account.turnNumber}</title>
-          <style>
-             @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-            body { 
-              font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-              font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-              width: ${width}; 
-              margin: 0 auto; 
-              padding: ${padding};
-              color: #000;
-              text-align: center;
-            }
-            .header { border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 15px; }
-            .store-name { font-size: 14px; font-weight: bold; text-transform: uppercase; }
-            .turn-label { font-size: 16px; font-weight: 900; margin-top: 10px; text-transform: uppercase; }
-            .turn-number { font-size: 72px; font-weight: 900; margin: 10px 0; border: 4px solid #000; display: inline-block; padding: 10px 30px; border-radius: 20px; }
-            .info { font-size: ${fontSize}; margin: 15px 0; }
-            .items-list { text-align: left; font-size: ${fontSize}; margin: 15px 0; border-top: 1px dashed #000; padding-top: 10px; }
-            .footer { margin-top: 20px; font-size: 10px; opacity: 0.7; font-style: italic; }
-            @media print {
-              @page { margin: 0; }
-              body { margin: 0 auto; }
-            }
-          </style>
-        </head>
-        <body>
-            <div class="header">
-              ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" style="max-width: 40mm; margin-bottom: 5px;" />` : ''}
-              <div class="store-name">${ticketConfig.storeName || 'TIENDA'}</div>
-            </div>
-            
-            <div class="turn-label">Su Turno Es:</div>
-            <div class="turn-number">${account.turnNumber || '0'}</div>
-            
-            <div class="info">
-              <strong>Fecha:</strong> ${(() => {
-                const d = account.createdAt ? new Date(account.createdAt) : new Date();
-                return (d instanceof Date && !isNaN(d.getTime())) ? d.toLocaleString() : new Date().toLocaleString();
-              })()}<br>
-              <strong>Cliente:</strong> ${account.name || 'Cliente'}<br>
-              ${account.employeeName ? `<strong>Atendido por:</strong> ${account.employeeName}` : ''}
-            </div>
-
-            <div class="items-list">
-              <div style="font-weight: bold; margin-bottom: 5px; text-transform: uppercase; font-size: 10px; border-bottom: 1px solid #000;">Servicios/Productos:</div>
-              ${Array.isArray(account.items) ? account.items.map(item => `
-                <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
-                  <span>${item.quantity || 1}x ${item.name || 'Item'}</span>
-                  <span>$${((item.price || 0) * (item.quantity || 1)).toFixed(2)}</span>
-                </div>
-              `).join('') : ''}
-              <div style="display: flex; justify-content: space-between; margin-top: 8px; font-weight: bold; font-size: 14px; border-top: 1px solid #000; padding-top: 4px;">
-                <span>TOTAL ESTIMADO:</span>
-                <span>$${(account.total || 0).toFixed(2)}</span>
+      const html = `
+        <html>
+          <head>
+            <title>Ticket de Turno - #${account.turnNumber}</title>
+            <style>
+               @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
+              body { 
+                font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
+                font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
+                width: ${width}; 
+                margin: 0 auto; 
+                padding: ${padding};
+                color: #000;
+                text-align: center;
+              }
+              .header { border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 15px; }
+              .store-name { font-size: 14px; font-weight: bold; text-transform: uppercase; }
+              .turn-label { font-size: 16px; font-weight: 900; margin-top: 10px; text-transform: uppercase; }
+              .turn-number { font-size: 72px; font-weight: 900; margin: 10px 0; border: 4px solid #000; display: inline-block; padding: 10px 30px; border-radius: 20px; }
+              .info { font-size: ${fontSize}; margin: 15px 0; }
+              .items-list { text-align: left; font-size: ${fontSize}; margin: 15px 0; border-top: 1px dashed #000; padding-top: 10px; }
+              .footer { margin-top: 20px; font-size: 10px; opacity: 0.7; font-style: italic; }
+              @media print {
+                @page { margin: 0; }
+                body { margin: 0 auto; }
+              }
+            </style>
+          </head>
+          <body>
+              <div class="header">
+                ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" style="max-width: 40mm; margin-bottom: 5px;" />` : ''}
+                <div class="store-name">${ticketConfig.storeName || 'TIENDA'}</div>
               </div>
+              
+              <div class="turn-label">Su Turno Es:</div>
+              <div class="turn-number">${account.turnNumber || '0'}</div>
+              
+              <div class="info">
+                <strong>Fecha:</strong> ${(() => {
+                  const d = account.createdAt ? new Date(account.createdAt) : new Date();
+                  return (d instanceof Date && !isNaN(d.getTime())) ? d.toLocaleString() : new Date().toLocaleString();
+                })()}<br>
+                <strong>Cliente:</strong> ${account.name || 'Cliente'}<br>
+                ${account.employeeName ? `<strong>Atendido por:</strong> ${account.employeeName}` : ''}
+              </div>
+
+              <div class="items-list">
+                <div style="font-weight: bold; margin-bottom: 5px; text-transform: uppercase; font-size: 10px; border-bottom: 1px solid #000;">Servicios/Productos:</div>
+                ${Array.isArray(account.items) ? account.items.map(item => `
+                  <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+                    <span>${item.quantity || 1}x ${item.name || 'Item'}</span>
+                    <span>$${((item.price || 0) * (item.quantity || 1)).toFixed(2)}</span>
+                  </div>
+                `).join('') : ''}
+                <div style="display: flex; justify-content: space-between; margin-top: 8px; font-weight: bold; font-size: 14px; border-top: 1px solid #000; padding-top: 4px;">
+                  <span>TOTAL ESTIMADO:</span>
+                  <span>$${(account.total || 0).toFixed(2)}</span>
+                </div>
+              </div>
+
+            <div class="footer">
+              Presente este ticket para pagar su servicio.<br>
+              ¡Gracias por preferirnos!
             </div>
+          </body>
+        </html>
+      `;
 
-          <div class="footer">
-            Presente este ticket para pagar su servicio.<br>
-            ¡Gracias por preferirnos!
-          </div>
-        </body>
-      </html>
-    `;
-
-      const doc = printFrame.contentWindow?.document || printFrame.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(html);
-        doc.close();
-        
-        // Wait for resources to load then print
-        setTimeout(() => {
-          try {
-            printFrame.contentWindow?.focus();
-            printFrame.contentWindow?.print();
-          } catch (e) {
-            console.error("Iframe print error:", e);
-            // Fallback to direct print if iframe fails (less desirable but ensures functionality)
-            const fallbackWindow = window.open('', '_blank');
-            if (fallbackWindow) {
-              fallbackWindow.document.write(html);
-              fallbackWindow.document.close();
-            }
-          }
-        }, 300);
-      }
+      printHTML(html);
     } catch (error) {
       console.error("Error printing turn ticket:", error);
       showMessage('Error al intentar imprimir el ticket', 'error');
@@ -3449,9 +3438,6 @@ export default function App() {
   };
 
   const handlePrintPreReceipt = (account: OpenAccount) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     const size = ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
@@ -3552,25 +3538,14 @@ export default function App() {
           <div style="text-align: center; margin-top: 30px; font-size: 10px; color: #666;">
             ¡Gracias por visitarnos!
           </div>
-
-          <script>
-            setTimeout(() => {
-              window.print();
-              window.close();
-            }, 500);
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHTML(html);
   };
 
   const handlePrintReceipt = (sale: any) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     const size = ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
@@ -3716,19 +3691,11 @@ export default function App() {
             <p style="font-weight: bold; margin-bottom: 5px;">${ticketConfig.message}</p>
             <p>¡GRACIAS POR PREFERIRNOS! - YG FACTURACIÓN v2.0</p>
           </div>
-
-          <script>
-            setTimeout(() => {
-              window.print();
-              window.close();
-            }, 500);
-          </script>
         </body>
       </html>
     `;
 
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHTML(html);
   };
 
   const handleSendWhatsApp = (sale: any) => {
@@ -3763,24 +3730,16 @@ export default function App() {
       return;
     }
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     // Un documento casi vacío que dispara el comando de impresión.
     // La mayoría de los drivers están configurados para abrir la gaveta al inicio o fin del trabajo.
     const html = `
       <html>
         <body style="margin:0; padding:0; display:flex; align-items:center; justify-content:center; height:10mm; width:30mm;">
           <div style="font-size: 8px; font-family: monospace;">OPEN_DRAWER</div>
-          <script>
-            window.print();
-            setTimeout(() => window.close(), 500);
-          </script>
         </body>
       </html>
     `;
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHTML(html);
     showMessage('Abriendo gaveta...', 'success');
   };
 
@@ -7602,7 +7561,7 @@ export default function App() {
                                     </div>
                                   </div>
                                   <div className="text-right shrink-0">
-                                    <span className="bg-blue-105 text-blue-800 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide block mb-1">
+                                    <span className="bg-blue-100 text-blue-800 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide block mb-1">
                                       {emp.totalTurns} {emp.totalTurns === 1 ? 'Turno' : 'Turnos'}
                                     </span>
                                     <span className="font-black text-gray-950 text-xs block">
@@ -7616,7 +7575,7 @@ export default function App() {
                                   <div className="flex flex-wrap gap-1">
                                     {emp.items.map((item: any, idx: number) => (
                                       <span key={idx} className="bg-white border border-gray-200 text-gray-700 px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase flex items-center gap-1">
-                                        {item.name} <span className="bg-blue-55 text-blue-700 rounded-md px-1 text-[9px] font-black">x{item.qty}</span>
+                                        {item.name} <span className="bg-blue-50 text-blue-700 rounded-md px-1 text-[9px] font-black">x{item.qty}</span>
                                       </span>
                                     ))}
                                   </div>
@@ -10925,7 +10884,7 @@ export default function App() {
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="font-black text-xs uppercase truncate leading-tight" title={emp.name}>{emp.name}</p>
-                                  <span className="text-[9px] font-bold text-gray-455 text-blue-600 uppercase tracking-wider">{emp.area}</span>
+                                  <span className="text-[9px] font-bold text-blue-600 uppercase tracking-wider">{emp.area}</span>
                                 </div>
                               </button>
                             ))}
