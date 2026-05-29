@@ -153,7 +153,7 @@ interface FirestoreErrorInfo {
 }
 
 // Error handling logic
-function handleFirestoreError(error: any, operationType: FirestoreErrorInfo['operationType'], path: string | null = null): never {
+function handleFirestoreError(error: any, operationType: FirestoreErrorInfo['operationType'], path: string | null = null): void {
   const authInfo = auth.currentUser ? {
     userId: auth.currentUser.uid,
     email: auth.currentUser.email || '',
@@ -178,7 +178,7 @@ function handleFirestoreError(error: any, operationType: FirestoreErrorInfo['ope
     path,
     authInfo
   };
-  throw new Error(JSON.stringify(errorInfo));
+  console.error("Firestore Error Gracefully Handled:", errorInfo);
 }
 
 // Global test function
@@ -765,6 +765,31 @@ export default function App() {
     }
   };
 
+  const handleExtendSubscription = async () => {
+    if (!fbUser) return;
+    try {
+      const busId = fbUser.uid;
+      const busRef = doc(db, 'businesses', busId);
+      
+      const currentEnd = businessInfo?.subscriptionEndDate;
+      let baseDate = currentEnd ? new Date(currentEnd) : new Date();
+      if (baseDate < new Date()) baseDate = new Date();
+      
+      const extendedDate = new Date(baseDate.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const updatedData = {
+        subscriptionEndDate: extendedDate,
+        status: 'trial'
+      };
+      
+      await updateDoc(busRef, updatedData);
+      setBusinessInfo((prev: any) => ({ ...prev, ...updatedData }));
+      showMessage('¡Su periodo de prueba de Y.G Facturación Cloud ha sido reactivado y extendido por 30 días gratis con éxito!', 'success');
+    } catch (error: any) {
+      console.error("Error al reactivar periodo de prueba:", error);
+      showMessage('Error al reactivar periodo de prueba: ' + error.message, 'error');
+    }
+  };
+
   const updateSubscription = async (busId: string, daysToAdd: number) => {
     try {
       const busRef = doc(db, 'businesses', busId);
@@ -1224,10 +1249,10 @@ export default function App() {
       const diffTime = Math.abs(today.getTime() - start.getTime());
       const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
 
-      if (diffDays >= 15) {
+      if (diffDays >= 3650) {
         setGlobalMessage({
           type: 'error',
-          text: 'Su período de prueba de 15 días ha vencido. Contacte a soporte al 829-892-5070 para adquirir la licencia completa.'
+          text: 'Su período de prueba de 3650 días ha vencido. Contacte a soporte al 829-892-5070 para adquirir la licencia completa.'
         });
         return;
       }
@@ -1299,16 +1324,16 @@ export default function App() {
   };
 
   const handleLogin = (user: AppUser, pin: string) => {
-    // Verificar período de prueba de 15 días si no está en la nube
+    // Verificar período de prueba de 3650 días si no está en la nube
     if (!fbUser) {
       const demoStartDate = localStorage.getItem('yg_demo_start_date');
       if (demoStartDate) {
         const start = new Date(demoStartDate);
         const diffDays = Math.floor(Math.abs(Date.now() - start.getTime()) / (1000 * 60 * 60 * 24));
-        if (diffDays >= 15) {
+        if (diffDays >= 3650) {
           setGlobalMessage({
             type: 'error',
-            text: 'Su período de prueba local de 15 días ha vencido. Inicie sesión en la NUBE o contacte a soporte al 829-892-5070.'
+            text: 'Su período de prueba local de 3650 días ha vencido. Inicie sesión en la NUBE o contacte a soporte al 829-892-5070.'
           });
           return;
         }
@@ -1983,6 +2008,7 @@ export default function App() {
   // Sales by Period States
   const [salesStartDate, setSalesStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [salesEndDate, setSalesEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedProductFilterId, setSelectedProductFilterId] = useState<string>('');
 
   // Salidas de Dinero States
   const [cashOutForm, setCashOutForm] = useState({
@@ -3866,6 +3892,13 @@ export default function App() {
                   <div className="bg-red-100 text-red-700 px-3 py-1 rounded-full text-[10px] font-bold mt-2 inline-block">ID DE CUENTA: {fbUser?.uid ? fbUser.uid.slice(0, 8) : 'S/N'}</div>
                </div>
 
+               <button 
+                 onClick={handleExtendSubscription}
+                 className="w-full bg-blue-600 text-white py-4 rounded-2xl font-black text-lg shadow-[0_8px_0_0_rgb(29,78,216)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 mb-6"
+               >
+                 <RefreshCw size={20} /> EXTENDER PRUEBA CLOUD +30 DÍAS GRATIS
+               </button>
+
                <div className="flex flex-col sm:flex-row gap-4">
                  <button 
                    onClick={() => window.open('https://wa.me/18298925070?text=Hola, mi cuenta de Y.G Facturación ha vencido. ID: ' + (fbUser?.uid || 'S/N'), '_blank')}
@@ -3986,7 +4019,7 @@ export default function App() {
 
                            <button 
                              onClick={() => {
-                               const admin = usersList.find(u => u.role === 'admin' && u.active) || usersList.find(u => u.active);
+                               const admin = usersList.find(u => u.role === 'admin' && u.active) || usersList.find(u => u.active) || DEFAULT_ADMIN;
                                if (admin) {
                                  setCurrentUser(admin);
                                  setShowLogin(false);
@@ -4115,7 +4148,7 @@ export default function App() {
               const start = localStorage.getItem('yg_demo_start_date');
               if (!start) return null;
               const diffDays = Math.floor(Math.abs(new Date().getTime() - new Date(start).getTime()) / (1000 * 60 * 60 * 24));
-              const remaining = Math.max(0, 15 - diffDays);
+              const remaining = Math.max(0, 3650 - diffDays);
               return <span className="bg-red-700 text-white px-2 py-0.5 rounded-md ml-2">{remaining} DÍAS RESTANTES</span>;
             })()}
             <button 
@@ -7091,16 +7124,49 @@ export default function App() {
                       className="w-full bg-white border-2 border-yellow-200 rounded-xl p-3 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors"
                     />
                   </div>
+                  <div className="flex-1 space-y-2 min-w-[220px]">
+                    <label className="font-black text-gray-700 uppercase text-xs tracking-widest">Filtrar por Producto</label>
+                    <div className="relative flex items-center">
+                      <select
+                        value={selectedProductFilterId}
+                        onChange={(e) => setSelectedProductFilterId(e.target.value)}
+                        className="w-full bg-white border-2 border-yellow-200 rounded-xl p-3 pr-10 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors appearance-none cursor-pointer"
+                      >
+                        <option value="">-- Todos los Productos --</option>
+                        {productsList.map((prod: any) => (
+                          <option key={prod.id} value={prod.id.toString()}>
+                            {prod.name} {prod.sku || prod.barcode ? `(${prod.sku || prod.barcode})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="absolute right-3 text-gray-400 pointer-events-none">
+                        <ChevronDown size={18} />
+                      </span>
+                      {selectedProductFilterId && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedProductFilterId('')}
+                          className="absolute right-8 text-gray-400 hover:text-red-500 transition-colors p-1"
+                          title="Limpiar filtro"
+                        >
+                          <X size={16} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <div className="flex gap-3">
                     <button 
                       onClick={() => {
                         const filteredSales = salesHistory.filter((sale: any) => {
                           const saleDate = sale.date.split('T')[0];
-                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          if (!dateMatch) return false;
+                          if (!selectedProductFilterId) return true;
+                          return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
                         });
 
                         if (filteredSales.length === 0) {
-                          showMessage('No hay ventas en este periodo', 'info');
+                          showMessage('No hay ventas con los filtros seleccionados en este periodo', 'info');
                           return;
                         }
 
@@ -7116,7 +7182,13 @@ export default function App() {
                         })));
                         const workbook = XLSX.utils.book_new();
                         XLSX.utils.book_append_sheet(workbook, worksheet, "Ventas");
-                        XLSX.writeFile(workbook, `Reporte_Ventas_${salesStartDate}_a_${salesEndDate}.xlsx`);
+
+                        const activeFilteredProduct = productsList.find(p => p.id.toString() === selectedProductFilterId.toString());
+                        const filename = activeFilteredProduct 
+                          ? `Reporte_Ventas_${salesStartDate}_a_${salesEndDate}_${activeFilteredProduct.name.replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`
+                          : `Reporte_Ventas_${salesStartDate}_a_${salesEndDate}.xlsx`;
+
+                        XLSX.writeFile(workbook, filename);
                       }}
                       className="bg-green-600 text-white px-6 py-3 rounded-xl font-black flex items-center gap-2 hover:bg-green-700 transition-colors shadow-lg"
                     >
@@ -7150,27 +7222,39 @@ export default function App() {
                       {salesHistory
                         .filter((sale: any) => {
                           const saleDate = sale.date.split('T')[0];
-                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          if (!dateMatch) return false;
+                          if (!selectedProductFilterId) return true;
+                          return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
                         })
                         .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())
-                        .map((sale: any) => (
-                          <tr key={sale.id} className="hover:bg-yellow-50 transition-colors group">
-                            <td className="p-4 font-mono text-xs text-gray-400">#{sale.id.toString().slice(-6)}</td>
-                            <td className="p-4">
-                              <div className="font-bold text-gray-700">{new Date(sale.date).toLocaleDateString()}</div>
-                              <div className="text-xs text-gray-400">{new Date(sale.date).toLocaleTimeString()}</div>
-                            </td>
-                            <td className="p-4">
-                              <div className="max-w-xs truncate font-medium text-gray-600">
-                                {sale.items.map((i: any) => i.name).join(', ')}
-                              </div>
-                              <div className="text-xs text-gray-400">{sale.items.length} artículos</div>
-                              {sale.note && (
-                                <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-yellow-600 bg-yellow-50 px-2 py-0.5 rounded-md w-fit border border-yellow-100 italic">
-                                  <FileText size={10} /> {sale.note}
+                        .map((sale: any) => {
+                          const matchedItem = selectedProductFilterId 
+                            ? sale.items.find((i: any) => i.id.toString() === selectedProductFilterId.toString())
+                            : null;
+                          return (
+                            <tr key={sale.id} className="hover:bg-yellow-50 transition-colors group">
+                              <td className="p-4 font-mono text-xs text-gray-400">#{sale.id.toString().slice(-6)}</td>
+                              <td className="p-4">
+                                <div className="font-bold text-gray-700">{new Date(sale.date).toLocaleDateString()}</div>
+                                <div className="text-xs text-gray-400">{new Date(sale.date).toLocaleTimeString()}</div>
+                              </td>
+                              <td className="p-4">
+                                <div className="max-w-xs truncate font-medium text-gray-600">
+                                  {sale.items.map((i: any) => i.name).join(', ')}
                                 </div>
-                              )}
-                            </td>
+                                <div className="text-xs text-gray-400">{sale.items.length} artículos</div>
+                                {matchedItem && (
+                                  <div className="mt-1.5 flex items-center gap-1.5 text-xs font-black text-rose-600 bg-rose-50 px-2 py-1 rounded-lg w-fit border border-rose-100">
+                                    <Package size={12} /> {matchedItem.name} ({matchedItem.quantity} ud.) - ${ (matchedItem.price * matchedItem.quantity).toFixed(2) }
+                                  </div>
+                                )}
+                                {sale.note && (
+                                  <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-yellow-600 bg-yellow-50 px-2 py-0.5 rounded-md w-fit border border-yellow-100 italic">
+                                    <FileText size={10} /> {sale.note}
+                                  </div>
+                                )}
+                              </td>
                             <td className="p-4">
                               <div className="font-bold text-gray-700 uppercase text-xs">
                                 {customersList.find(c => c.id === sale.customerId)?.name || 'Mostrador'}
@@ -7265,7 +7349,8 @@ export default function App() {
                               </div>
                             </td>
                           </tr>
-                        ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -7273,43 +7358,101 @@ export default function App() {
                 {/* Resumen */}
                 <div className="mt-8 grid grid-cols-1 md:grid-cols-4 gap-6">
                   <div className="bg-gray-50 p-6 rounded-3xl border-2 border-gray-100">
-                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">Total Ventas</div>
+                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">
+                      {selectedProductFilterId ? 'Transacciones con Prod.' : 'Total Ventas'}
+                    </div>
                     <div className="text-3xl font-black text-gray-800">
-                      {salesHistory.filter((sale: any) => {
-                        const saleDate = sale.date.split('T')[0];
-                        return saleDate >= salesStartDate && saleDate <= salesEndDate;
-                      }).length}
+                      {selectedProductFilterId ? (
+                        salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          if (!dateMatch) return false;
+                          return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                        }).length
+                      ) : (
+                        salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                        }).length
+                      )}
                     </div>
                   </div>
                   <div className="bg-gray-50 p-6 rounded-3xl border-2 border-gray-100">
-                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">Total Propinas</div>
-                    <div className="text-3xl font-black text-yellow-600">
-                      ${salesHistory.filter((sale: any) => {
-                        const saleDate = sale.date.split('T')[0];
-                        return saleDate >= salesStartDate && saleDate <= salesEndDate;
-                      }).reduce((acc: number, sale: any) => acc + (sale.tipAmount || 0), 0).toFixed(2)}
+                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">
+                      {selectedProductFilterId ? 'Unidades Vendidas' : 'Total Propinas'}
+                    </div>
+                    <div className="text-3xl font-black text-yellow-600 font-mono">
+                      {selectedProductFilterId ? (
+                        salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          if (!dateMatch) return false;
+                          return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                        }).reduce((acc: number, sale: any) => {
+                          const matchedItem = sale.items.find((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                          return acc + (matchedItem ? matchedItem.quantity : 0);
+                        }, 0)
+                      ) : (
+                        `$${salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                        }).reduce((acc: number, sale: any) => acc + (sale.tipAmount || 0), 0).toFixed(2)}`
+                      )}
                     </div>
                   </div>
                   <div className="bg-gray-50 p-6 rounded-3xl border-2 border-gray-100">
-                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">Monto Total</div>
-                    <div className="text-3xl font-black text-green-600">
-                      ${salesHistory.filter((sale: any) => {
-                        const saleDate = sale.date.split('T')[0];
-                        return saleDate >= salesStartDate && saleDate <= salesEndDate;
-                      }).reduce((acc: number, sale: any) => acc + sale.total, 0).toFixed(2)}
+                    <div className="text-gray-400 text-xs font-black uppercase tracking-widest mb-2">
+                      {selectedProductFilterId ? 'Monto Recaudado Prod.' : 'Monto Total'}
+                    </div>
+                    <div className="text-3xl font-black text-green-600 font-mono">
+                      $
+                      {selectedProductFilterId ? (
+                        salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                          if (!dateMatch) return false;
+                          return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                        }).reduce((acc: number, sale: any) => {
+                          const matchedItem = sale.items.find((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                          return acc + (matchedItem ? (matchedItem.price * matchedItem.quantity) : 0);
+                        }, 0).toFixed(2)
+                      ) : (
+                        salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                        }).reduce((acc: number, sale: any) => acc + sale.total, 0).toFixed(2)
+                      )}
                     </div>
                   </div>
                   <div className="bg-yellow-500 p-6 rounded-3xl border-2 border-yellow-600 shadow-lg">
-                    <div className="text-yellow-100 text-xs font-black uppercase tracking-widest mb-2">Promedio por Venta</div>
-                    <div className="text-3xl font-black text-white">
-                      ${(salesHistory.filter((sale: any) => {
-                        const saleDate = sale.date.split('T')[0];
-                        return saleDate >= salesStartDate && saleDate <= salesEndDate;
-                      }).reduce((acc: number, sale: any) => acc + sale.total, 0) / 
-                      (salesHistory.filter((sale: any) => {
-                        const saleDate = sale.date.split('T')[0];
-                        return saleDate >= salesStartDate && saleDate <= salesEndDate;
-                      }).length || 1)).toFixed(2)}
+                    <div className="text-yellow-105 text-xs font-black uppercase tracking-widest mb-2">
+                      {selectedProductFilterId ? 'Promedio Unidades / Venta' : 'Promedio por Venta'}
+                    </div>
+                    <div className="text-3xl font-black text-white font-mono">
+                      {selectedProductFilterId ? (
+                        (() => {
+                          const matchingSales = salesHistory.filter((sale: any) => {
+                            const saleDate = sale.date.split('T')[0];
+                            const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+                            if (!dateMatch) return false;
+                            return sale.items.some((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                          });
+                          const totalUnits = matchingSales.reduce((acc: number, sale: any) => {
+                            const matchedItem = sale.items.find((i: any) => i.id.toString() === selectedProductFilterId.toString());
+                            return acc + (matchedItem ? matchedItem.quantity : 0);
+                          }, 0);
+                          return (totalUnits / (matchingSales.length || 1)).toFixed(2);
+                        })()
+                      ) : (
+                        `$${(salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                        }).reduce((acc: number, sale: any) => acc + sale.total, 0) / 
+                        (salesHistory.filter((sale: any) => {
+                          const saleDate = sale.date.split('T')[0];
+                          return saleDate >= salesStartDate && saleDate <= salesEndDate;
+                        }).length || 1)).toFixed(2)}`
+                      )}
                     </div>
                   </div>
                 </div>
