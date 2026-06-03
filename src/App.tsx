@@ -2050,6 +2050,9 @@ export default function App() {
   const [financingCustomerFilter, setFinancingCustomerFilter] = useState<number | null>(null);
   const [showCommonProductDialog, setShowCommonProductDialog] = useState(false);
   const [showNoteDialog, setShowNoteDialog] = useState(false);
+  const [showPreCuentaNoteDialog, setShowPreCuentaNoteDialog] = useState(false);
+  const [preCuentaNote, setPreCuentaNote] = useState('');
+  const [preCuentaAccountToPrint, setPreCuentaAccountToPrint] = useState<OpenAccount | null>(null);
   const [showTurnEmployeeDialog, setShowTurnEmployeeDialog] = useState(false);
   const [isProcessingTurn, setIsProcessingTurn] = useState(false);
   const [selectedTurnEmployeeId, setSelectedTurnEmployeeId] = useState<number | null>(null);
@@ -3463,7 +3466,13 @@ export default function App() {
     });
   };
 
-  const handlePrintPreReceipt = (account: OpenAccount) => {
+  const promptPreReceiptNote = (account: OpenAccount) => {
+    setPreCuentaAccountToPrint(account);
+    setPreCuentaNote('');
+    setShowPreCuentaNoteDialog(true);
+  };
+
+  const handlePrintPreReceipt = (account: OpenAccount, note?: string) => {
     const size = ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
@@ -3513,7 +3522,7 @@ export default function App() {
             }
           </style>
         </head>
-        <body>
+         <body>
           <div class="header">
             ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
             <div class="store-name">${ticketConfig.storeName}</div>
@@ -3525,6 +3534,12 @@ export default function App() {
             <div class="row"><span>FECHA:</span> <span>${new Date().toLocaleString()}</span></div>
             <div class="row"><span>ID TEMP:</span> <span>#${account.id.toString().slice(-6)}</span></div>
           </div>
+
+          ${note ? `
+          <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 8px 0; margin: 12px 0; font-size: ${fontSize}; word-wrap: break-word;">
+            <strong>NOTA:</strong> <span style="white-space: pre-wrap;">${note}</span>
+          </div>
+          ` : ''}
 
           <table class="items">
             <thead>
@@ -4715,7 +4730,7 @@ export default function App() {
                                       if (account.turnNumber) {
                                         handlePrintTurnTicket(account);
                                       } else {
-                                        handlePrintPreReceipt(account);
+                                        promptPreReceiptNote(account);
                                       }
                                     }}
                                     title={account.turnNumber ? "Re-imprimir Turno" : "Imprimir Pre-Cuenta"}
@@ -4955,7 +4970,7 @@ export default function App() {
                         whileTap={{ scale: 0.95 }}
                         onClick={() => {
                           if (cart.length > 0) {
-                            handlePrintPreReceipt({
+                            promptPreReceiptNote({
                               id: Date.now(),
                               name: 'PRE-CUENTA ACTUAL',
                               items: cart,
@@ -10828,6 +10843,104 @@ export default function App() {
                   className="bg-red-600 hover:bg-red-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all"
                 >
                   GUARDAR
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Agregar Nota a Pre-Cuenta */}
+      <AnimatePresence>
+        {showPreCuentaNoteDialog && (
+          <div className="fixed inset-0 z-[300] flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => {
+                setShowPreCuentaNoteDialog(false);
+                setPreCuentaAccountToPrint(null);
+              }}
+              className="absolute inset-0 bg-red-950/80 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white rounded-[2.5rem] border-4 border-red-600 p-8 w-full max-w-md relative z-10 shadow-2xl"
+            >
+              <div className="flex justify-between items-center mb-6">
+                <div className="flex items-center gap-3">
+                  <div className="bg-red-600 p-3 rounded-2xl text-white">
+                    <FileText size={24} />
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic leading-none">NOTA EN PRE-CUENTA</h3>
+                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-1">Opcional antes de imprimir</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => {
+                    setShowPreCuentaNoteDialog(false);
+                    setPreCuentaAccountToPrint(null);
+                  }}
+                  className="text-gray-400 hover:text-red-600 transition-colors"
+                >
+                  <X size={24} />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">Escribe un comentario o aclaratoria para el cliente:</label>
+                  <textarea 
+                    autoFocus
+                    value={preCuentaNote}
+                    onChange={(e) => setPreCuentaNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (preCuentaAccountToPrint) {
+                          handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote);
+                          setShowPreCuentaNoteDialog(false);
+                          setPreCuentaAccountToPrint(null);
+                        }
+                      }
+                      if (e.key === 'Escape') {
+                        setShowPreCuentaNoteDialog(false);
+                        setPreCuentaAccountToPrint(null);
+                      }
+                    }}
+                    placeholder="Ej: Solo consumo directo, Descuento del 10% aplicado, etc..."
+                    rows={4}
+                    className="w-full bg-gray-50 border-2 border-gray-100 rounded-2xl p-4 font-bold text-gray-800 outline-none focus:border-red-600 transition-all text-lg resize-none"
+                  />
+                  <p className="mt-2 text-[10px] font-bold text-gray-400 italic">Presiona Enter para imprimir o Shift+Enter para nueva línea.</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 mt-8">
+                <button 
+                  onClick={() => {
+                    setShowPreCuentaNoteDialog(false);
+                    setPreCuentaAccountToPrint(null);
+                  }}
+                  className="bg-gray-100 hover:bg-gray-200 text-gray-600 py-4 rounded-2xl font-black text-lg transition-all"
+                >
+                  CANCELAR
+                </button>
+                <button 
+                  onClick={() => {
+                    if (preCuentaAccountToPrint) {
+                      handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote);
+                      setShowPreCuentaNoteDialog(false);
+                      setPreCuentaAccountToPrint(null);
+                    }
+                  }}
+                  className="bg-red-600 hover:bg-red-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
+                >
+                  <Printer size={20} /> IMPRIMIR
                 </button>
               </div>
             </motion.div>
