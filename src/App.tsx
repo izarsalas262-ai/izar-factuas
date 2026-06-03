@@ -3788,9 +3788,19 @@ export default function App() {
 
       // POS General Shortcuts
       if (currentView === 'ventas' && !isCheckoutOpen) {
+        // Ignorar atajos si el foco está en un formulario activo (no en el buscador principal de ventas)
+        const isInputField = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement;
+        if (isInputField && document.activeElement !== ventasSearchRef.current) {
+          // Solo permitir atajos si se usan con modificadores (Ctrl/Alt)
+          if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+            return;
+          }
+        }
+
         if (e.key === 'F4') { e.preventDefault(); setShowNoteDialog(true); }
         if (e.key === 'F10') { e.preventDefault(); handleCheckout(); }
-        if (e.key === 'F9') { e.preventDefault(); setShowCommonProductDialog(true); }
+        // Para F9 (Producto Común) requerimos obligatoriamente Ctrl + F9 para evitar interferencia de lectores chinos/genéricos
+        if (e.key === 'F9' && e.ctrlKey) { e.preventDefault(); setShowCommonProductDialog(true); }
         if (e.key === 'F12') { e.preventDefault(); handleOpenDrawer(); }
       }
     };
@@ -5087,38 +5097,50 @@ export default function App() {
                             </div>
                           </div>
 
-                          <button 
-                            disabled={!commonProductForm.name || !commonProductForm.price}
-                            onClick={() => {
-                              const priceNum = parseFloat(commonProductForm.price);
-                              const costNum = parseFloat(commonProductForm.cost) || 0;
-                              
-                              if (isNaN(priceNum) || priceNum < 0) {
-                                showMessage('Precio inválido', 'error');
-                                return;
-                              }
+                          <div className="grid grid-cols-2 gap-4 mt-8">
+                            <button 
+                              type="button"
+                              onClick={() => {
+                                setCommonProductForm({ name: '', price: '', cost: '' });
+                                setShowCommonProductDialog(false);
+                              }}
+                              className="bg-gray-100 hover:bg-gray-200 text-gray-600 py-5 rounded-2xl font-black text-lg transition-all"
+                            >
+                              CANCELAR
+                            </button>
+                            <button 
+                              disabled={!commonProductForm.name || !commonProductForm.price}
+                              onClick={() => {
+                                const priceNum = parseFloat(commonProductForm.price);
+                                const costNum = parseFloat(commonProductForm.cost) || 0;
+                                
+                                if (isNaN(priceNum) || priceNum < 0) {
+                                  showMessage('Precio inválido', 'error');
+                                  return;
+                                }
 
-                              addToCart({
-                                id: Date.now(), // Generate a temporary unique ID
-                                name: commonProductForm.name,
-                                sellPrice: priceNum,
-                                costPrice: costNum,
-                                stock: 999, // Common products don't have stock limit by default
-                                useInventory: false
-                              });
+                                addToCart({
+                                  id: Date.now(), // Generate a temporary unique ID
+                                  name: commonProductForm.name,
+                                  sellPrice: priceNum,
+                                  costPrice: costNum,
+                                  stock: 999, // Common products don't have stock limit by default
+                                  useInventory: false
+                                });
 
-                              setCommonProductForm({ name: '', price: '', cost: '' });
-                              setShowCommonProductDialog(false);
-                              showMessage('Producto común agregado', 'success');
-                            }}
-                            className={`w-full mt-8 py-5 rounded-2xl font-black text-xl transition-all shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none flex items-center justify-center gap-3 ${
-                              !commonProductForm.name || !commonProductForm.price
-                              ? 'bg-gray-300 text-gray-500 shadow-none cursor-not-allowed'
-                              : 'bg-red-600 text-white hover:bg-red-500'
-                            }`}
-                          >
-                            <Plus size={24} /> AGREGAR AL CARRITO
-                          </button>
+                                setCommonProductForm({ name: '', price: '', cost: '' });
+                                setShowCommonProductDialog(false);
+                                showMessage('Producto común agregado', 'success');
+                              }}
+                              className={`py-5 rounded-2xl font-black text-lg transition-all shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none flex items-center justify-center gap-2 ${
+                                !commonProductForm.name || !commonProductForm.price
+                                ? 'bg-gray-300 text-gray-500 shadow-none cursor-not-allowed'
+                                : 'bg-red-600 text-white hover:bg-red-500'
+                              }`}
+                            >
+                              <Plus size={20} /> AGREGAR
+                            </button>
+                          </div>
                         </motion.div>
                       </div>
                     )}
