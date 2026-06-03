@@ -2053,6 +2053,7 @@ export default function App() {
   const [showPreCuentaNoteDialog, setShowPreCuentaNoteDialog] = useState(false);
   const [preCuentaNote, setPreCuentaNote] = useState('');
   const [preCuentaAccountToPrint, setPreCuentaAccountToPrint] = useState<OpenAccount | null>(null);
+  const [preCuentaPrinterSize, setPreCuentaPrinterSize] = useState<'80mm' | '58mm' | 'office'>('80mm');
   const [showTurnEmployeeDialog, setShowTurnEmployeeDialog] = useState(false);
   const [isProcessingTurn, setIsProcessingTurn] = useState(false);
   const [selectedTurnEmployeeId, setSelectedTurnEmployeeId] = useState<number | null>(null);
@@ -3469,11 +3470,12 @@ export default function App() {
   const promptPreReceiptNote = (account: OpenAccount) => {
     setPreCuentaAccountToPrint(account);
     setPreCuentaNote('');
+    setPreCuentaPrinterSize((ticketConfig?.printSize as any) || '80mm');
     setShowPreCuentaNoteDialog(true);
   };
 
-  const handlePrintPreReceipt = (account: OpenAccount, note?: string) => {
-    const size = ticketConfig.printSize || '80mm';
+  const handlePrintPreReceipt = (account: OpenAccount, note?: string, selectedSize?: '80mm' | '58mm' | 'office') => {
+    const size = selectedSize || ticketConfig.printSize || '80mm';
     const isOffice = size === 'office';
     const width = isOffice ? '210mm' : size;
     const padding = isOffice ? '20mm' : '5mm';
@@ -10902,7 +10904,7 @@ export default function App() {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
                         if (preCuentaAccountToPrint) {
-                          handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote);
+                          handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote, preCuentaPrinterSize);
                           setShowPreCuentaNoteDialog(false);
                           setPreCuentaAccountToPrint(null);
                         }
@@ -10913,10 +10915,38 @@ export default function App() {
                       }
                     }}
                     placeholder="Ej: Solo consumo directo, Descuento del 10% aplicado, etc..."
-                    rows={4}
+                    rows={3}
                     className="w-full bg-gray-50 border-2 border-gray-100 rounded-2xl p-4 font-bold text-gray-800 outline-none focus:border-red-600 transition-all text-lg resize-none"
                   />
                   <p className="mt-2 text-[10px] font-bold text-gray-400 italic">Presiona Enter para imprimir o Shift+Enter para nueva línea.</p>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">Enviar a la Impresora / Formato:</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: '80mm', label: 'Caja 80mm', icon: '📠' },
+                      { id: '58mm', label: 'Cocina 58mm', icon: '🍳' },
+                      { id: 'office', label: 'Carta/A4', icon: '📄' }
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPreCuentaPrinterSize(opt.id as any)}
+                        className={`p-3 rounded-xl border-2 font-bold text-center transition-all flex flex-col items-center justify-center gap-1 ${
+                          preCuentaPrinterSize === opt.id 
+                          ? 'border-red-600 bg-red-50 text-red-700 shadow-sm scale-[1.02]'
+                          : 'border-gray-100 bg-gray-50 text-gray-500 hover:border-gray-200 hover:bg-gray-100'
+                        }`}
+                      >
+                        <span className="text-xl">{opt.icon}</span>
+                        <span className="text-[10px] uppercase font-black tracking-tight">{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-[9px] text-gray-400 font-bold leading-tight">
+                    * Elige el formato correspondiente. Al abrirse la ventana de impresión, asegúrate de seleccionar el dispositivo físico correcto en tu navegador.
+                  </p>
                 </div>
               </div>
 
@@ -10933,7 +10963,7 @@ export default function App() {
                 <button 
                   onClick={() => {
                     if (preCuentaAccountToPrint) {
-                      handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote);
+                      handlePrintPreReceipt(preCuentaAccountToPrint, preCuentaNote, preCuentaPrinterSize);
                       setShowPreCuentaNoteDialog(false);
                       setPreCuentaAccountToPrint(null);
                     }
