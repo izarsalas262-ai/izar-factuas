@@ -4155,7 +4155,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-yellow-50 font-sans text-gray-900 selection:bg-yellow-200">
+    <div className="min-h-screen bg-yellow-50 font-sans text-gray-900 selection:bg-yellow-200 overflow-x-hidden">
       
       {/* Overlay de Suscripción Vencida (Cloud) */}
       <AnimatePresence>
@@ -4453,31 +4453,32 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="w-full mx-auto px-4 lg:px-6 py-2 flex justify-between items-center">
-          <div className="flex items-center gap-4 lg:gap-8">
+        <div className="w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-2 flex justify-between items-center gap-2 overflow-hidden">
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
-              className="md:hidden p-2 text-white hover:bg-red-800 rounded-xl transition-colors shrink-0"
+              className="xl:hidden p-2 text-white hover:bg-red-800 rounded-xl transition-colors shrink-0"
+              title="Abrir Menú"
             >
-              <Menu size={28} />
+              <Menu size={24} />
             </button>
-            <div className="flex items-center gap-3">
-              <div className="bg-yellow-400 p-2 rounded-xl shadow-lg rotate-3 hidden sm:block">
-                <ShoppingCart className="text-red-700" size={28} />
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <div className="bg-yellow-400 p-2 rounded-xl shadow-lg rotate-3 hidden sm:block shrink-0">
+                <ShoppingCart className="text-red-700" size={24} />
               </div>
-              <h1 className="text-xl sm:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-4">Y.G <span className="text-yellow-400 uppercase">Facturación</span></h1>
+              <h1 className="text-lg sm:text-2xl xl:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-3 shrink-0">Y.G <span className="text-yellow-400 uppercase">Facturación</span></h1>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 {isAuthLoading ? (
                   <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
                 ) : fbUser ? (
-                  <div className="flex items-center gap-2 bg-red-800/50 px-3 py-1.5 rounded-full border border-red-600/50 backdrop-blur-sm">
+                  <div className="flex items-center gap-2 bg-red-800/50 px-2.5 py-1 rounded-full border border-red-600/50 backdrop-blur-sm">
                     {isSyncing ? (
-                      <RefreshCw size={14} className="text-yellow-400 animate-spin" />
+                      <RefreshCw size={12} className="text-yellow-400 animate-spin" />
                     ) : (
-                      <Cloud size={14} className="text-green-400" />
+                      <Cloud size={12} className="text-green-400" />
                     )}
-                    <span className="text-[10px] font-black text-white/90 uppercase truncate max-w-[120px] tracking-tight">
+                    <span className="text-[10px] font-black text-white/90 uppercase truncate max-w-[70px] sm:max-w-[120px] tracking-tight">
                       {fbUser.displayName || fbUser.email?.split('@')[0]}
                     </span>
                     <button 
@@ -4485,22 +4486,22 @@ export default function App() {
                       title="Cerrar sesión de la nube"
                       className="ml-1 text-red-300 hover:text-white transition-colors p-0.5"
                     >
-                      <LogOut size={14} />
+                      <LogOut size={12} />
                     </button>
                   </div>
                 ) : (
                   <button 
                     onClick={() => { setShowLogin(true); setShowEmailForm(true); }}
-                    className="flex items-center gap-2 bg-white/10 hover:bg-red-600/20 px-3 py-1.5 rounded-full border border-white/10 hover:border-red-400/50 transition-all group"
+                    className="flex items-center gap-1.5 bg-white/10 hover:bg-red-600/20 px-2.5 py-1 rounded-full border border-white/10 hover:border-red-400/50 transition-all group"
                   >
-                    <CloudOff size={14} className="text-gray-400 group-hover:text-red-300" />
+                    <CloudOff size={12} className="text-gray-400 group-hover:text-red-300" />
                     <span className="text-[10px] font-black text-white/80 uppercase italic group-hover:text-white tracking-widest bg-clip-text">Sincronizar</span>
                   </button>
                 )}
               </div>
             </div>
             
-            <div className="hidden md:flex gap-1 lg:gap-2">
+            <div className="hidden xl:flex items-center gap-1 xl:gap-2">
               {[
                 { id: 'ventas', label: 'VENTAS', icon: ShoppingCart },
                 { id: 'cotizaciones', label: 'COTIZACIONES', icon: FileText },
@@ -4514,40 +4515,39 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setCurrentView(tab.id as any)}
-                  className={`flex items-center gap-1 xl:gap-2 px-2 lg:px-4 xl:px-6 py-2 rounded-2xl font-black transition-all ${
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-2xl font-black transition-all ${
                     currentView === tab.id 
-                    ? 'bg-yellow-400 text-red-700 shadow-[0_4px_0_0_rgba(185,28,28,1)] -translate-y-1' 
+                    ? 'bg-yellow-400 text-red-700 shadow-[0_4px_0_0_rgba(185,28,28,1)] -translate-y-0.5' 
                     : 'text-red-100 hover:bg-red-600'
                   }`}
                 >
-                  <tab.icon size={16} className="shrink-0" />
-                  <span className="hidden xl:block text-xs">{tab.label}</span>
-                  <span className="xl:hidden text-[10px]">{tab.label.slice(0, 4)}</span>
+                  <tab.icon size={15} className="shrink-0" />
+                  <span className="text-xs">{tab.label}</span>
                 </button>
               ))}
             </div>
           </div>
           
-          <div className="flex items-center gap-4 lg:mr-16">
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <div className="hidden lg:block text-right">
-              <p className="text-[10px] font-black text-red-300 uppercase tracking-widest">Cajero en Turno</p>
-              <p className="text-sm font-black text-white hover:text-yellow-400 cursor-pointer transition-colors uppercase italic" onClick={handleSwitchUser}>{currentUser?.name || 'Administrador'}</p>
+              <p className="text-[9px] font-black text-red-300 uppercase tracking-widest leading-none">Cajero en Turno</p>
+              <p className="text-xs font-black text-white hover:text-yellow-400 cursor-pointer transition-colors uppercase italic truncate max-w-[120px]" onClick={handleSwitchUser}>{currentUser?.name || 'Administrador'}</p>
             </div>
             
-            <div className="flex gap-2">
+            <div className="flex gap-1.5 sm:gap-2">
               <button 
                 onClick={handleSwitchUser}
-                className="w-10 h-10 bg-blue-500 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-blue-400 transition-all group"
+                className="w-9 h-9 sm:w-10 sm:h-10 bg-blue-500 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-blue-400 transition-all group"
                 title="Cambiar Usuario"
               >
-                <Users className="text-white group-hover:scale-110 transition-transform" size={20} />
+                <Users className="text-white group-hover:scale-110 transition-transform" size={18} />
               </button>
               <button 
                 onClick={handleLogout}
-                className="w-10 h-10 bg-yellow-400 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-yellow-300 transition-all group"
+                className="w-9 h-9 sm:w-10 sm:h-10 bg-yellow-400 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-yellow-300 transition-all group"
                 title="Cerrar Sesión / Salir"
               >
-                <LogOut className="text-red-700 group-hover:scale-110 transition-transform" size={20} />
+                <LogOut className="text-red-700 group-hover:scale-110 transition-transform" size={18} />
               </button>
             </div>
           </div>
@@ -4563,14 +4563,14 @@ export default function App() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsMobileMenuOpen(false)}
-              className="fixed inset-0 bg-red-900/60 backdrop-blur-sm z-[100] md:hidden"
+              className="fixed inset-0 bg-red-900/60 backdrop-blur-sm z-[100] xl:hidden"
             />
             <motion.div
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="fixed inset-y-0 left-0 w-[280px] bg-red-700 z-[101] shadow-2xl md:hidden flex flex-col border-r-4 border-red-800"
+              className="fixed inset-y-0 left-0 w-[280px] bg-red-700 z-[101] shadow-2xl xl:hidden flex flex-col border-r-4 border-red-800"
             >
               <div className="p-6 bg-red-800 flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -4700,7 +4700,7 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <main className="w-full mx-auto px-4 lg:px-6 py-2">
+      <main className="w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-2 overflow-x-hidden">
         <AnimatePresence mode="wait">
           {currentView === 'ventas' ? (
             <motion.div
@@ -4711,10 +4711,10 @@ export default function App() {
               className="w-full"
             >
               {/* 5. PUNTO DE VENTA (ESTILO SEMÁFORO) */}
-              <div className="w-full bg-white rounded-[2.5rem] shadow-2xl overflow-hidden border-4 border-yellow-400 flex flex-col lg:flex-row lg:h-[84vh] lg:min-h-[680px]">
+              <div className="w-full bg-white rounded-2xl sm:rounded-[2.5rem] shadow-2xl overflow-hidden border-2 sm:border-4 border-yellow-400 flex flex-col lg:flex-row lg:h-[calc(100vh-80px)] lg:min-h-[500px] lg:max-h-[900px]">
                 
                 {/* Lista de Productos */}
-                <div className="flex-1 p-4 lg:p-6 bg-green-50/50 flex flex-col overflow-hidden lg:h-full">
+                <div className="flex-1 p-3 sm:p-4 lg:p-5 bg-green-50/50 flex flex-col overflow-hidden lg:h-full min-w-0">
                   <div className="flex flex-col md:flex-row gap-4 mb-4">
                     <div className="flex-1 relative">
                       <div className="flex items-center bg-white p-4 rounded-2xl shadow-inner border-2 border-yellow-200 focus-within:border-yellow-400 transition-colors">
