@@ -4466,7 +4466,7 @@ export default function App() {
               <div className="bg-yellow-400 p-2 rounded-xl shadow-lg rotate-3 hidden sm:block shrink-0">
                 <ShoppingCart className="text-red-700" size={24} />
               </div>
-              <h1 className="text-lg sm:text-2xl xl:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-3 shrink-0">Y.G <span className="text-yellow-400 uppercase">Facturación</span></h1>
+              <h1 className="text-lg sm:text-2xl xl:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-3 shrink-0">Y.G</h1>
 
               <div className="flex items-center gap-2 shrink-0">
                 {isAuthLoading ? (
