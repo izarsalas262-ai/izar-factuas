@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { jsPDF } from 'jspdf';
 import { 
   ShoppingCart, 
   Search, 
@@ -107,6 +108,7 @@ import {
   doc, 
   setDoc, 
   getDoc, 
+  deleteDoc,
   onSnapshot, 
   query, 
   where,
@@ -118,21 +120,11 @@ import {
 } from 'firebase/firestore';
 import { getAnalytics } from 'firebase/analytics';
 
-// Configuration consolidated from firebase-applet-config.json
-const firebaseConfig = {
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "facturacion-izar",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:873464345399:web:ac9ae2ed8b735a3fada0b2",
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyCu6fuECK7OVHxvy0CK5G5lmL9KyDqNWkM",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "facturacion-izar.firebaseapp.com",
-  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID || "",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "facturacion-izar.firebasestorage.app",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "873464345399",
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-YWJD270EZ3"
-};
+import firebaseConfig from '../firebase-applet-config.json';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
+const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 const auth = getAuth(app);
 const analytics = typeof window !== 'undefined' ? getAnalytics(app) : null;
 const googleProvider = new GoogleAuthProvider();
@@ -203,6 +195,7 @@ interface CartItem {
   price: number;
   costPrice: number;
   quantity: number;
+  cartItemId?: string;
 }
 
 interface Product {
@@ -823,10 +816,22 @@ export default function App() {
         });
       } catch (e) {}
     },
+    deleteProduct: async (id: string | number) => {
+      if (!fbUser) return;
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/products`, id.toString()));
+      } catch (e) {}
+    },
     saveSale: async (s: any) => {
       if (!fbUser) return;
       try {
         await setDoc(doc(db, `businesses/${fbUser.uid}/sales`, s.id.toString()), s);
+      } catch (e) {}
+    },
+    deleteSale: async (id: string | number) => {
+      if (!fbUser) return;
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/sales`, id.toString()));
       } catch (e) {}
     },
     saveCustomer: async (c: any) => {
@@ -835,16 +840,34 @@ export default function App() {
         await setDoc(doc(db, `businesses/${fbUser.uid}/customers`, c.id.toString()), c);
       } catch (e) {}
     },
+    deleteCustomer: async (id: string | number) => {
+      if (!fbUser) return;
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/customers`, id.toString()));
+      } catch (e) {}
+    },
     saveUser: async (u: any) => {
       if (!fbUser) return;
       try {
         await setDoc(doc(db, `businesses/${fbUser.uid}/users`, u.id.toString()), u);
       } catch (e) {}
     },
+    deleteUser: async (id: string | number) => {
+      if (!fbUser) return;
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/users`, id.toString()));
+      } catch (e) {}
+    },
     saveCashOut: async (co: any) => {
       if (!fbUser) return;
       try {
         await setDoc(doc(db, `businesses/${fbUser.uid}/cashouts`, co.id.toString()), co);
+      } catch (e) {}
+    },
+    deleteCashOut: async (id: string | number) => {
+      if (!fbUser) return;
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/cashouts`, id.toString()));
       } catch (e) {}
     }
   };
@@ -1072,8 +1095,8 @@ export default function App() {
   const [productSuccess, setProductSuccess] = useState(false);
   const [productError, setProductError] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<{type: 'success' | 'error', message: string} | null>(null);
-  const [editingPriceId, setEditingPriceId] = useState<number | null>(null);
-  const [editingQuantityId, setEditingQuantityId] = useState<number | null>(null);
+  const [editingPriceId, setEditingPriceId] = useState<string | number | null>(null);
+  const [editingQuantityId, setEditingQuantityId] = useState<string | number | null>(null);
   const [tempPrice, setTempPrice] = useState<string>('');
   const [tempQuantity, setTempQuantity] = useState<string>('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -1418,6 +1441,7 @@ export default function App() {
       text: `¿Estás seguro de que deseas ELIMINAR permanentemente al usuario "${userToDelete.name}"? Esta acción no se puede deshacer.`,
       onConfirm: () => {
         setUsersList(prev => prev.filter(u => u.id !== userId));
+        cloudSync.deleteUser(userId);
         showMessage('Usuario eliminado correctamente', 'success');
       }
     });
@@ -2377,6 +2401,13 @@ export default function App() {
     return list;
   }, [productsList, selectedDeptFilter]);
 
+  const ensureCartItemIds = (items: CartItem[]): CartItem[] => {
+    return items.map((item, idx) => ({
+      ...item,
+      cartItemId: item.cartItemId || `${item.id}-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 9)}`
+    }));
+  };
+
   const addToCart = (product: any) => {
     if (product.sellType === 'weight') {
       setProductPendingWeight(product);
@@ -2384,14 +2415,10 @@ export default function App() {
     }
 
     setCart(prev => {
-      const existing = prev.find(item => item.id === product.id);
-      if (existing) {
-        return prev.map(item => 
-          item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item
-        );
-      }
+      const newCartItemId = `${product.id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       return [...prev, { 
         id: product.id, 
+        cartItemId: newCartItemId,
         name: product.description || product.name, 
         price: product.sellPrice || product.price, 
         costPrice: product.costPrice || 0,
@@ -2400,23 +2427,23 @@ export default function App() {
     });
   };
 
-  const removeFromCart = (id: number) => {
-    setCart(prev => prev.filter(item => item.id !== id));
+  const removeFromCart = (cartItemId: string | number) => {
+    setCart(prev => prev.filter(item => (item.cartItemId || item.id) !== cartItemId));
   };
 
-  const updateCartItemPrice = (productId: number, newPrice: number) => {
+  const updateCartItemPrice = (cartItemId: string | number, newPrice: number) => {
     setCart(prev => prev.map(item => 
-      item.id === productId ? { ...item, price: newPrice } : item
+      (item.cartItemId || item.id) === cartItemId ? { ...item, price: newPrice } : item
     ));
     setEditingPriceId(null);
   };
 
-  const updateCartItemQuantity = (productId: number, newQuantity: number) => {
+  const updateCartItemQuantity = (cartItemId: string | number, newQuantity: number) => {
     if (newQuantity <= 0) {
-      removeFromCart(productId);
+      removeFromCart(cartItemId);
     } else {
       setCart(prev => prev.map(item => 
-        item.id === productId ? { ...item, quantity: newQuantity } : item
+        (item.cartItemId || item.id) === cartItemId ? { ...item, quantity: newQuantity } : item
       ));
     }
     setEditingQuantityId(null);
@@ -2434,8 +2461,9 @@ export default function App() {
   }, [subtotal, selectedCustomerData]);
 
   const subtotalAfterDiscount = (subtotal || 0) - (customerDiscountAmount || 0);
+  const itbisAmount = useItbis ? (subtotalAfterDiscount * 0.18) : 0;
   const tipAmount = ((subtotalAfterDiscount || 0) * (tipPercentage || 0)) / 100;
-  const total = (subtotalAfterDiscount || 0) + (tipAmount || 0);
+  const total = (subtotalAfterDiscount || 0) + itbisAmount + (tipAmount || 0);
   const totalItems = cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
 
   const handleHoldCart = () => {
@@ -2485,7 +2513,7 @@ export default function App() {
       items: [...cart],
       subtotal: subtotalAfterDiscount,
       discount: customerDiscountAmount,
-      itbis: useItbis ? (subtotalAfterDiscount - (subtotalAfterDiscount / 1.18)) : 0,
+      itbis: itbisAmount,
       total: total,
       createdAt: new Date().toISOString(),
       validUntil: validUntilDate.toISOString(),
@@ -2703,7 +2731,7 @@ export default function App() {
   };
 
   const convertQuotationToCart = (quotation: Quotation) => {
-    setCart(quotation.items);
+    setCart(ensureCartItemIds(quotation.items));
     if (quotation.customerId) setSelectedCustomerId(quotation.customerId);
     setCurrentView('ventas');
     setViewingQuotation(null);
@@ -2715,7 +2743,7 @@ export default function App() {
       setConfirmDialog({
         text: 'Ya tienes productos en el carrito. ¿Deseas COMBINARLOS con esta cuenta abierta?',
         onConfirm: () => {
-          setCart(prev => [...prev, ...account.items]);
+          setCart(prev => ensureCartItemIds([...prev, ...account.items]));
           setOpenAccounts(prev => prev.filter(a => a.id !== account.id));
           if (account.customerId) setSelectedCustomerId(account.customerId);
           if (account.employeeName) setCurrentSaleEmployeeName(account.employeeName);
@@ -2723,7 +2751,7 @@ export default function App() {
         }
       });
     } else {
-      setCart(account.items);
+      setCart(ensureCartItemIds(account.items));
       setOpenAccounts(prev => prev.filter(a => a.id !== account.id));
       if (account.customerId) setSelectedCustomerId(account.customerId);
       if (account.employeeName) setCurrentSaleEmployeeName(account.employeeName);
@@ -2815,7 +2843,7 @@ export default function App() {
     setPaidAmount(total.toString());
   };
 
-  const confirmSale = (action: 'print' | 'whatsapp' | 'none') => {
+  const confirmSale = (action: 'print' | 'whatsapp' | 'none' | 'pdf') => {
     if (paymentMethod === 'financiamiento') {
       if (!selectedCustomerId) {
         showMessage('Debe seleccionar un cliente para el financiamiento', 'error');
@@ -2857,6 +2885,7 @@ export default function App() {
       items: [...cart],
       subtotal: subtotalAfterDiscount,
       discount: customerDiscountAmount,
+      itbis: itbisAmount,
       tipAmount: tipAmount,
       total: total,
       paymentMethod: paymentMethod,
@@ -2882,6 +2911,8 @@ export default function App() {
       handlePrintReceipt(newSale);
     } else if (action === 'whatsapp') {
       handleSendWhatsApp(newSale);
+    } else if (action === 'pdf') {
+      handleDownloadInvoicePDF(newSale);
     }
 
     // Handle Financing
@@ -2922,9 +2953,9 @@ export default function App() {
     
     // Update inventory if enabled
     setProductsList(prev => prev.map(p => {
-      const cartItem = cart.find(item => item.id === p.id);
-      if (cartItem) {
-        return { ...p, stock: Math.max(0, p.stock - cartItem.quantity) };
+      const totalCartQty = cart.reduce((sum, item) => item.id === p.id ? sum + item.quantity : sum, 0);
+      if (totalCartQty > 0) {
+        return { ...p, stock: Math.max(0, p.stock - totalCartQty) };
       }
       return p;
     }));
@@ -3718,6 +3749,7 @@ export default function App() {
           <div class="totals">
             <div class="row"><span>SUBTOTAL:</span> <span>$${sale.subtotal.toFixed(2)}</span></div>
             ${sale.discount > 0 ? `<div class="row" style="color: #d32f2f;"><span>DESCUENTO:</span> <span>-$${sale.discount.toFixed(2)}</span></div>` : ''}
+            ${sale.itbis > 0 ? `<div class="row"><span>ITBIS (18%):</span> <span>$${sale.itbis.toFixed(2)}</span></div>` : ''}
             ${sale.tipAmount > 0 ? `<div class="row" style="color: #2e7d32;"><span>PROPINA:</span> <span>$${sale.tipAmount.toFixed(2)}</span></div>` : ''}
             <div class="row" style="font-size: ${isOffice ? '24px' : '18px'}; margin-top: 10px; border-top: 1px solid #000; padding-top: 10px;">
               <span>TOTAL DOP:</span> <span>$${sale.total.toFixed(2)}</span>
@@ -3765,6 +3797,241 @@ export default function App() {
     const whatsappUrl = `https://wa.me/${finalPhone}?text=${fullMessage}`;
     
     window.open(whatsappUrl, '_blank');
+  };
+
+  const handleDownloadInvoicePDF = (sale: any) => {
+    try {
+      const doc = new jsPDF({
+        unit: 'mm',
+        format: 'a4',
+        orientation: 'portrait'
+      });
+
+      const storeName = ticketConfig?.storeName || '';
+      const address = ticketConfig?.address || '';
+      const phone = ticketConfig?.phone || '';
+      const rnc = ticketConfig?.rnc || '';
+      const message = ticketConfig?.message || '¡Gracias por su compra!';
+      const customer = customersList.find(c => c.id === sale.customerId);
+
+      // Theme colors
+      const primaryColor = [37, 99, 235]; // Royal Blue
+      const darkTextColor = [31, 41, 55]; // Gray 800
+      const lightGray = [243, 244, 246]; // Gray 100
+
+      let y = 15;
+
+      // Top Color Strip
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.rect(0, 0, 210, 6, 'F');
+
+      y = 18;
+
+      // Logo & Header Info
+      const hasLogo = ticketConfig?.showLogo && ticketConfig?.logo;
+      const rawStoreName = (storeName || '').trim();
+      const displayStoreName = (rawStoreName && rawStoreName.toUpperCase() !== 'TIENDA') ? rawStoreName.toUpperCase() : '';
+
+      let logoBottomY = 15;
+
+      if (hasLogo) {
+        try {
+          const imgData = ticketConfig.logo;
+          const format = imgData.includes('data:image/png') ? 'PNG' : 'JPEG';
+          // Render logo wide (108mm wide x 26mm high) across the top left section
+          doc.addImage(imgData, format, 15, 10, 108, 26);
+          logoBottomY = 37;
+        } catch (e) {
+          logoBottomY = 15;
+        }
+      }
+
+      // Address & Phone details BELOW logo
+      let detailsY = hasLogo ? logoBottomY + 3 : 15;
+
+      if (displayStoreName) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13);
+        doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+        doc.text(displayStoreName, 15, detailsY);
+        detailsY += 4.5;
+      }
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 100, 100);
+
+      if (address) {
+        doc.text(address, 15, detailsY);
+        detailsY += 4;
+      }
+      if (phone || rnc) {
+        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| RNC: ${rnc}` : ''}`, 15, detailsY);
+        detailsY += 4;
+      }
+
+      // Right Header Box (Factura Info)
+      doc.setFillColor(245, 247, 250);
+      doc.roundedRect(130, 10, 65, 27, 3, 3, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text('FACTURA DE VENTA', 135, 18);
+
+      doc.setFontSize(8.5);
+      doc.setTextColor(60, 60, 60);
+      doc.text(`Nº Factura: #${sale.id.toString().slice(-8)}`, 135, 24);
+      doc.text(`Fecha: ${new Date(sale.date).toLocaleDateString()}`, 135, 29);
+      doc.text(`Hora: ${new Date(sale.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 135, 34);
+
+      y = Math.max(52, detailsY + 3);
+
+      // Customer & Sale Meta
+      doc.setFillColor(lightGray[0], lightGray[1], lightGray[2]);
+      doc.roundedRect(15, y, 180, 20, 2, 2, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(darkTextColor[0], darkTextColor[1], darkTextColor[2]);
+
+      doc.text('FACTURADO A:', 20, y + 6);
+      doc.setFont('helvetica', 'normal');
+      doc.text(customer ? customer.name : 'CLIENTE GENÉRICO', 50, y + 6);
+
+      if (customer?.rnc) {
+        doc.setFont('helvetica', 'bold');
+        doc.text('RNC/CÉDULA:', 20, y + 12);
+        doc.setFont('helvetica', 'normal');
+        doc.text(customer.rnc, 50, y + 12);
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('MÉTODO PAGO:', 120, y + 6);
+      doc.setFont('helvetica', 'normal');
+      doc.text(sale.paymentMethod.toUpperCase(), 155, y + 6);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('CAJERO:', 120, y + 12);
+      doc.setFont('helvetica', 'normal');
+      doc.text(sale.cashier || 'Atención General', 155, y + 12);
+
+      if (sale.employeeName) {
+        doc.setFont('helvetica', 'bold');
+        doc.text('ATENDIDO POR:', 120, y + 16);
+        doc.setFont('helvetica', 'normal');
+        doc.text(sale.employeeName, 155, y + 16);
+      }
+
+      y = 78;
+
+      // Table Header
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.rect(15, y, 180, 7, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('DESCRIPCIÓN', 20, y + 5);
+      doc.text('CANT', 125, y + 5, { align: 'center' });
+      doc.text('PRECIO UNT.', 155, y + 5, { align: 'right' });
+      doc.text('TOTAL DOP', 190, y + 5, { align: 'right' });
+
+      y += 7;
+
+      // Items Rows
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(darkTextColor[0], darkTextColor[1], darkTextColor[2]);
+
+      sale.items.forEach((item: any, idx: number) => {
+        if (idx % 2 === 1) {
+          doc.setFillColor(250, 250, 250);
+          doc.rect(15, y, 180, 7, 'F');
+        }
+
+        const itemQty = item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity.toString();
+        const itemTotal = (item.price * item.quantity).toFixed(2);
+        const nameText = item.name.length > 52 ? item.name.substring(0, 49) + '...' : item.name;
+
+        doc.text(nameText, 20, y + 5);
+        doc.text(itemQty, 125, y + 5, { align: 'center' });
+        doc.text(`$${item.price.toFixed(2)}`, 155, y + 5, { align: 'right' });
+        doc.text(`$${itemTotal}`, 190, y + 5, { align: 'right' });
+
+        y += 7;
+
+        if (y > 255) {
+          doc.addPage();
+          y = 20;
+        }
+      });
+
+      // Divider Line
+      doc.setDrawColor(220, 220, 220);
+      doc.line(15, y + 1, 195, y + 1);
+      y += 6;
+
+      // Totals Box
+      const rightX = 190;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text('Subtotal:', 140, y);
+      doc.text(`$${sale.subtotal.toFixed(2)}`, rightX, y, { align: 'right' });
+      y += 5;
+
+      if (sale.discount > 0) {
+        doc.setTextColor(220, 38, 38);
+        doc.text('Descuento:', 140, y);
+        doc.text(`-$${sale.discount.toFixed(2)}`, rightX, y, { align: 'right' });
+        doc.setTextColor(darkTextColor[0], darkTextColor[1], darkTextColor[2]);
+        y += 5;
+      }
+
+      if (sale.tipAmount > 0) {
+        doc.text('Propina:', 140, y);
+        doc.text(`$${sale.tipAmount.toFixed(2)}`, rightX, y, { align: 'right' });
+        y += 5;
+      }
+
+      // Total Box
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.roundedRect(125, y, 70, 9, 2, 2, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('TOTAL DOP:', 130, y + 6);
+      doc.text(`$${sale.total.toFixed(2)}`, rightX - 2, y + 6, { align: 'right' });
+
+      y += 15;
+
+      if (sale.note) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(darkTextColor[0], darkTextColor[1], darkTextColor[2]);
+        doc.text('Nota:', 15, y);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(80, 80, 80);
+        doc.text(sale.note, 25, y);
+        y += 8;
+      }
+
+      // Footer Message
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.setTextColor(120, 120, 120);
+      doc.text(message, 105, 280, { align: 'center' });
+      doc.text('YG Facturación v2.0 - Documento Oficial en PDF', 105, 285, { align: 'center' });
+
+      doc.save(`Factura_${sale.id.toString().slice(-8)}.pdf`);
+      showMessage('Factura PDF descargada con éxito', 'success');
+    } catch (err) {
+      console.error('Error generando PDF:', err);
+      showMessage('Error al descargar la factura en PDF', 'error');
+    }
   };
 
   const handleOpenDrawer = () => {
@@ -4444,10 +4711,10 @@ export default function App() {
               className="w-full"
             >
               {/* 5. PUNTO DE VENTA (ESTILO SEMÁFORO) */}
-              <div className="w-full bg-white rounded-[2.5rem] shadow-2xl overflow-hidden border-4 border-yellow-400 flex flex-col lg:flex-row">
+              <div className="w-full bg-white rounded-[2.5rem] shadow-2xl overflow-hidden border-4 border-yellow-400 flex flex-col lg:flex-row lg:h-[84vh] lg:min-h-[680px]">
                 
                 {/* Lista de Productos */}
-                <div className="flex-1 p-4 lg:p-6 bg-green-50/50 flex flex-col">
+                <div className="flex-1 p-4 lg:p-6 bg-green-50/50 flex flex-col overflow-hidden lg:h-full">
                   <div className="flex flex-col md:flex-row gap-4 mb-4">
                     <div className="flex-1 relative">
                       <div className="flex items-center bg-white p-4 rounded-2xl shadow-inner border-2 border-yellow-200 focus-within:border-yellow-400 transition-colors">
@@ -4703,7 +4970,7 @@ export default function App() {
                       )}
                     </div>
                     
-                    <div className="space-y-4 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
+                    <div className="space-y-4">
                       {/* Cuentas en Espera */}
                       {openAccounts.length > 0 && (
                         <div className="bg-red-700/30 p-4 rounded-3xl border border-red-500/50 mb-4">
@@ -4767,253 +5034,247 @@ export default function App() {
                             <p className="font-bold text-red-200">Carrito vacío</p>
                           </motion.div>
                         ) : (
-                          cart.map(item => (
-                            <motion.div 
-                              key={item.id}
-                              initial={{ x: 20, opacity: 0 }}
-                              animate={{ x: 0, opacity: 1 }}
-                              exit={{ x: -20, opacity: 0 }}
-                              className="flex justify-between items-center bg-red-700/50 p-4 rounded-2xl border border-red-500 group"
-                            >
-                              <div className="flex-1">
-                                <h5 className="font-black text-sm">{item.name}</h5>
-                                <div className="flex items-center gap-4 mt-1">
-                                  {editingQuantityId === item.id ? (
-                                    <div className="flex items-center gap-1">
-                                      <input
-                                        autoFocus
-                                        type="number"
-                                        value={tempQuantity}
-                                        onChange={(e) => setTempQuantity(e.target.value)}
-                                        onBlur={() => updateCartItemQuantity(item.id, parseFloat(tempQuantity) || item.quantity)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter') updateCartItemQuantity(item.id, parseFloat(tempQuantity) || item.quantity);
-                                          if (e.key === 'Escape') setEditingQuantityId(null);
+                          cart.map(item => {
+                            const itemKey = item.cartItemId || item.id;
+                            return (
+                              <motion.div 
+                                key={itemKey}
+                                initial={{ x: 20, opacity: 0 }}
+                                animate={{ x: 0, opacity: 1 }}
+                                exit={{ x: -20, opacity: 0 }}
+                                className="flex justify-between items-center bg-red-700/50 p-4 rounded-2xl border border-red-500 group"
+                              >
+                                <div className="flex-1">
+                                  <h5 className="font-black text-sm">{item.name}</h5>
+                                  <div className="flex items-center gap-4 mt-1">
+                                    {editingQuantityId === itemKey ? (
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          autoFocus
+                                          type="number"
+                                          value={tempQuantity}
+                                          onChange={(e) => setTempQuantity(e.target.value)}
+                                          onBlur={() => updateCartItemQuantity(itemKey, parseFloat(tempQuantity) || item.quantity)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') updateCartItemQuantity(itemKey, parseFloat(tempQuantity) || item.quantity);
+                                            if (e.key === 'Escape') setEditingQuantityId(null);
+                                          }}
+                                          className="bg-white text-red-700 px-2 py-0.5 rounded-lg font-black text-xs w-16 outline-none"
+                                        />
+                                        <span className="text-xs font-bold text-red-200">uds.</span>
+                                      </div>
+                                    ) : (
+                                      <button 
+                                        onClick={() => {
+                                          setEditingQuantityId(itemKey);
+                                          setTempQuantity(item.quantity.toString());
                                         }}
-                                        className="bg-white text-red-700 px-2 py-0.5 rounded-lg font-black text-xs w-16 outline-none"
-                                      />
-                                      <span className="text-xs font-bold text-red-200">uds.</span>
-                                    </div>
-                                  ) : (
-                                    <button 
-                                      onClick={() => {
-                                        setEditingQuantityId(item.id);
-                                        setTempQuantity(item.quantity.toString());
-                                      }}
-                                      className="text-xs font-bold text-red-200 hover:text-white transition-colors flex items-center gap-1"
-                                    >
-                                      {item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity} uds. <Edit2 size={10} />
-                                    </button>
-                                  )}
+                                        className="text-xs font-bold text-red-200 hover:text-white transition-colors flex items-center gap-1"
+                                      >
+                                        {item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity} uds. <Edit2 size={10} />
+                                      </button>
+                                    )}
 
-                                  <span className="text-red-400">|</span>
+                                    <span className="text-red-400">|</span>
 
-                                  {editingPriceId === item.id ? (
-                                    <div className="flex items-center gap-1">
-                                      <span className="text-xs font-bold text-red-200">$</span>
-                                      <input
-                                        autoFocus
-                                        type="number"
-                                        value={tempPrice}
-                                        onChange={(e) => setTempPrice(e.target.value)}
-                                        onBlur={() => updateCartItemPrice(item.id, parseFloat(tempPrice) || item.price)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter') updateCartItemPrice(item.id, parseFloat(tempPrice) || item.price);
-                                          if (e.key === 'Escape') setEditingPriceId(null);
+                                    {editingPriceId === itemKey ? (
+                                      <div className="flex items-center gap-1">
+                                        <span className="text-xs font-bold text-red-200">$</span>
+                                        <input
+                                          autoFocus
+                                          type="number"
+                                          value={tempPrice}
+                                          onChange={(e) => setTempPrice(e.target.value)}
+                                          onBlur={() => updateCartItemPrice(itemKey, parseFloat(tempPrice) || item.price)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') updateCartItemPrice(itemKey, parseFloat(tempPrice) || item.price);
+                                            if (e.key === 'Escape') setEditingPriceId(null);
+                                          }}
+                                          className="bg-white text-red-700 px-2 py-0.5 rounded-lg font-black text-xs w-20 outline-none"
+                                        />
+                                      </div>
+                                    ) : (
+                                      <button 
+                                        onClick={() => {
+                                          if (currentUser?.role === 'admin' || currentUser?.permissions.canEditPrices) {
+                                            setEditingPriceId(itemKey);
+                                            setTempPrice(item.price.toString());
+                                          } else {
+                                            showMessage('No tienes permiso para editar precios', 'error');
+                                          }
                                         }}
-                                        className="bg-white text-red-700 px-2 py-0.5 rounded-lg font-black text-xs w-20 outline-none"
-                                      />
-                                    </div>
-                                  ) : (
-                                    <button 
-                                      onClick={() => {
-                                        if (currentUser?.role === 'admin' || currentUser?.permissions.canEditPrices) {
-                                          setEditingPriceId(item.id);
-                                          setTempPrice(item.price.toString());
-                                        } else {
-                                          showMessage('No tienes permiso para editar precios', 'error');
-                                        }
-                                      }}
-                                      className="text-xs font-bold text-red-200 hover:text-white transition-colors flex items-center gap-1"
-                                    >
-                                      ${item.price.toFixed(2)} {(currentUser?.role === 'admin' || currentUser?.permissions.canEditPrices) && <Edit2 size={10} />}
-                                    </button>
-                                  )}
+                                        className="text-xs font-bold text-red-200 hover:text-white transition-colors flex items-center gap-1"
+                                      >
+                                        ${item.price.toFixed(2)} {(currentUser?.role === 'admin' || currentUser?.permissions.canEditPrices) && <Edit2 size={10} />}
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="flex items-center gap-3">
-                                <span className="font-black text-yellow-300">
-                                  ${(item.price * item.quantity).toFixed(2)}
-                                </span>
-                                <button 
-                                  onClick={() => removeFromCart(item.id)}
-                                  className="p-2 hover:bg-red-500 rounded-xl transition-colors text-red-300 hover:text-white"
-                                >
-                                  <Trash2 size={16} />
-                                </button>
-                              </div>
-                            </motion.div>
-                          ))
+                                <div className="flex items-center gap-3">
+                                  <span className="font-black text-yellow-300">
+                                    ${(item.price * item.quantity).toFixed(2)}
+                                  </span>
+                                  <button 
+                                    onClick={() => removeFromCart(itemKey)}
+                                    className="p-2 hover:bg-red-500 rounded-xl transition-colors text-red-300 hover:text-white"
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                </div>
+                              </motion.div>
+                            );
+                          })
                         )}
                       </AnimatePresence>
                     </div>
-                  </div>
 
-                  <div className="mt-8 pt-8 border-t-4 border-red-700">
-                    <div className="space-y-2 mb-6">
-                      <div className="flex items-center justify-between mb-2 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
-                        <span className="text-xs font-black uppercase tracking-widest text-red-200">Aplicar ITBIS (18%)</span>
-                        <button 
-                          onClick={() => setUseItbis(!useItbis)}
-                          className={`w-12 h-6 rounded-full transition-colors relative ${useItbis ? 'bg-green-500' : 'bg-red-900'}`}
-                        >
-                          <motion.div 
-                            animate={{ x: useItbis ? 24 : 4 }}
-                            className="absolute top-1 w-4 h-4 bg-white rounded-full shadow-sm"
-                          />
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between mb-4 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
-                        <span className="text-xs font-black uppercase tracking-widest text-red-200">Propina (%)</span>
-                        <div className="flex items-center gap-2">
-                          <input 
-                            type="number"
-                            value={tipPercentage || ''}
-                            onChange={(e) => setTipPercentage(Math.max(0, parseFloat(e.target.value) || 0))}
-                            className="w-16 bg-red-900/50 border border-red-500/50 rounded-lg px-2 py-1 text-white font-bold text-right outline-none focus:border-yellow-400"
-                            placeholder="0"
-                          />
-                          <span className="text-red-200 font-bold">%</span>
+                    <div className="mt-8 pt-8 border-t-4 border-red-700">
+                      <div className="space-y-2 mb-6">
+                        <div className="flex items-center justify-between mb-2 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
+                          <span className="text-xs font-black uppercase tracking-widest text-red-200">Aplicar ITBIS (18%)</span>
+                          <button 
+                            onClick={() => setUseItbis(!useItbis)}
+                            className={`w-12 h-6 rounded-full transition-colors relative ${useItbis ? 'bg-green-500' : 'bg-red-900'}`}
+                          >
+                            <motion.div 
+                              animate={{ x: useItbis ? 24 : 4 }}
+                              className="absolute top-1 w-4 h-4 bg-white rounded-full shadow-sm"
+                            />
+                          </button>
                         </div>
-                      </div>
 
-                      {useItbis ? (
-                        <>
-                          <div className="flex justify-between text-red-200 font-bold">
-                            <span>Subtotal:</span>
-                            <span>${(subtotalAfterDiscount / 1.18).toFixed(2)}</span>
+                        <div className="flex items-center justify-between mb-4 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
+                          <span className="text-xs font-black uppercase tracking-widest text-red-200">Propina (%)</span>
+                          <div className="flex items-center gap-2">
+                            <input 
+                              type="number"
+                              value={tipPercentage || ''}
+                              onChange={(e) => setTipPercentage(Math.max(0, parseFloat(e.target.value) || 0))}
+                              className="w-16 bg-red-900/50 border border-red-500/50 rounded-lg px-2 py-1 text-white font-bold text-right outline-none focus:border-yellow-400"
+                              placeholder="0"
+                            />
+                            <span className="text-red-200 font-bold">%</span>
                           </div>
-                          <div className="flex justify-between text-red-200 font-bold">
-                            <span>ITBIS (18%):</span>
-                            <span>${(subtotalAfterDiscount - (subtotalAfterDiscount / 1.18)).toFixed(2)}</span>
-                          </div>
-                        </>
-                      ) : (
+                        </div>
+
                         <div className="flex justify-between text-red-200 font-bold">
                           <span>Subtotal:</span>
                           <span>${subtotalAfterDiscount.toFixed(2)}</span>
                         </div>
-                      )}
+                        {useItbis && (
+                          <div className="flex justify-between text-red-200 font-bold">
+                            <span>ITBIS (18%):</span>
+                            <span>${itbisAmount.toFixed(2)}</span>
+                          </div>
+                        )}
 
-                      {customerDiscountAmount > 0 && (
-                        <div className="flex justify-between text-green-300 font-black animate-pulse">
-                          <span>DESC. CLIENTE ({selectedCustomerData?.discountPercentage}%):</span>
-                          <span>-${customerDiscountAmount.toFixed(2)}</span>
+                        {customerDiscountAmount > 0 && (
+                          <div className="flex justify-between text-green-300 font-black animate-pulse">
+                            <span>DESC. CLIENTE ({selectedCustomerData?.discountPercentage}%):</span>
+                            <span>-${customerDiscountAmount.toFixed(2)}</span>
+                          </div>
+                        )}
+
+                        {tipAmount > 0 && (
+                          <div className="flex justify-between text-yellow-300 font-bold">
+                            <span>Propina ({tipPercentage}%):</span>
+                            <span>${tipAmount.toFixed(2)}</span>
+                          </div>
+                        )}
+                        
+                        <div className="flex justify-between items-center text-2xl lg:text-4xl font-black pt-2 gap-4">
+                          <span className="shrink-0">TOTAL:</span>
+                          <span className="text-yellow-300 truncate" title={`$${(Number(total) || 0).toFixed(2)}`}>${(Number(total) || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                         </div>
-                      )}
-
-                      {tipAmount > 0 && (
-                        <div className="flex justify-between text-yellow-300 font-bold">
-                          <span>Propina ({tipPercentage}%):</span>
-                          <span>${tipAmount.toFixed(2)}</span>
-                        </div>
-                      )}
-                      
-                      <div className="flex justify-between items-center text-2xl lg:text-4xl font-black pt-2 gap-4">
-                        <span className="shrink-0">TOTAL:</span>
-                        <span className="text-yellow-300 truncate" title={`$${(Number(total) || 0).toFixed(2)}`}>${(Number(total) || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
-                      </div>
-                    </div>
-                    
-                    <div className="flex flex-col gap-3">
-                      <div className="grid grid-cols-3 gap-2">
-                        <motion.button 
-                          whileTap={{ scale: 0.95 }}
-                          onClick={handleHoldCart}
-                          disabled={cart.length === 0}
-                          className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
-                            cart.length === 0 
-                            ? 'bg-red-800 text-red-400 opacity-50 cursor-not-allowed border-red-700' 
-                            : 'bg-red-700 text-white hover:bg-red-600 border-red-500'
-                          }`}
-                        >
-                          <Clock size={14} /> Espera
-                        </motion.button>
-
-                        <motion.button 
-                          whileTap={{ scale: 0.95 }}
-                          onClick={handleGenerateTurn}
-                          disabled={cart.length === 0}
-                          className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
-                            cart.length === 0 
-                            ? 'bg-blue-800 text-blue-400 opacity-50 cursor-not-allowed border-blue-700' 
-                            : 'bg-blue-600 text-white hover:bg-blue-500 border-blue-400'
-                          }`}
-                        >
-                          <Ticket size={14} /> Turno
-                        </motion.button>
-
-                        <motion.button 
-                          whileTap={{ scale: 0.95 }}
-                          onClick={handleCreateQuotation}
-                          disabled={cart.length === 0}
-                          className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
-                            cart.length === 0 
-                            ? 'bg-orange-800 text-orange-400 opacity-50 cursor-not-allowed border-orange-700' 
-                            : 'bg-orange-700 text-white hover:bg-orange-600 border-orange-500'
-                          }`}
-                        >
-                          <FileText size={14} /> Cotizar
-                        </motion.button>
                       </div>
 
-                      <motion.button 
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => {
-                          if (cart.length > 0) {
-                            promptPreReceiptNote({
-                              id: Date.now(),
-                              name: 'PRE-CUENTA ACTUAL',
-                              items: cart,
-                              total: total,
-                              createdAt: new Date().toISOString()
-                            });
-                          }
-                        }}
-                        disabled={cart.length === 0}
-                        className={`w-full py-4 rounded-2xl font-black text-xs uppercase transition-all flex items-center justify-center gap-2 shadow-lg border-2 ${
-                          cart.length === 0 
-                          ? 'bg-gray-800 text-gray-500 opacity-50 cursor-not-allowed border-gray-700' 
-                          : 'bg-gray-700 text-white hover:bg-gray-600 border-gray-500'
-                        }`}
-                      >
-                        <Printer size={16} /> Imprimir Pre-Cuenta (Mesa)
-                      </motion.button>
+                      <div className="flex flex-col gap-3">
+                        <div className="grid grid-cols-3 gap-2">
+                          <motion.button 
+                            whileTap={{ scale: 0.95 }}
+                            onClick={handleHoldCart}
+                            className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
+                              cart.length === 0 
+                              ? 'bg-red-800 text-red-400 opacity-50 cursor-not-allowed border-red-700' 
+                              : 'bg-red-700 text-white hover:bg-red-600 border-red-500'
+                            }`}
+                          >
+                            <Clock size={14} /> Espera
+                          </motion.button>
 
-                      <motion.button 
-                        whileTap={{ scale: 0.95 }}
-                        onClick={handleCheckout}
-                        disabled={cart.length === 0}
-                        className={`w-full py-6 rounded-3xl font-black text-2xl shadow-[0_10px_0_0_rgba(21,128,61,1)] transition-all active:translate-y-1 active:shadow-none flex items-center justify-center gap-3 ${
-                          cart.length === 0 
-                          ? 'bg-gray-400 cursor-not-allowed shadow-none' 
-                          : 'bg-green-500 hover:bg-green-400 text-white'
-                        }`}
-                      >
-                        <CreditCard size={28} /> COBRAR AHORA
-                      </motion.button>
+                          <motion.button 
+                            whileTap={{ scale: 0.95 }}
+                            onClick={handleGenerateTurn}
+                            disabled={cart.length === 0}
+                            className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
+                              cart.length === 0 
+                              ? 'bg-blue-800 text-blue-400 opacity-50 cursor-not-allowed border-blue-700' 
+                              : 'bg-blue-600 text-white hover:bg-blue-500 border-blue-400'
+                            }`}
+                          >
+                            <Ticket size={14} /> Turno
+                          </motion.button>
 
-                      <motion.button 
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => setCurrentView('ventas_historial')}
-                        className="w-full mt-4 bg-white border-4 border-blue-600 text-blue-600 py-6 rounded-3xl font-black text-xl uppercase italic tracking-tighter shadow-[0_10px_0_0_rgba(37,99,235,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3"
-                      >
-                        <History size={28} /> VENTAS DEL DÍA Y DEVOLUCIONES
-                      </motion.button>
+                          <motion.button 
+                            whileTap={{ scale: 0.95 }}
+                            onClick={handleCreateQuotation}
+                            disabled={cart.length === 0}
+                            className={`py-3 rounded-xl font-black text-[10px] uppercase transition-all flex flex-col items-center justify-center gap-1 shadow-lg border-2 ${
+                              cart.length === 0 
+                              ? 'bg-orange-800 text-orange-400 opacity-50 cursor-not-allowed border-orange-700' 
+                              : 'bg-orange-700 text-white hover:bg-orange-600 border-orange-500'
+                            }`}
+                          >
+                            <FileText size={14} /> Cotizar
+                          </motion.button>
+                        </div>
+
+                        <motion.button 
+                          whileTap={{ scale: 0.98 }}
+                          onClick={() => {
+                            if (cart.length > 0) {
+                              promptPreReceiptNote({
+                                id: Date.now(),
+                                name: 'PRE-CUENTA ACTUAL',
+                                items: cart,
+                                total: total,
+                                createdAt: new Date().toISOString()
+                              });
+                            }
+                          }}
+                          disabled={cart.length === 0}
+                          className={`w-full py-4 rounded-2xl font-black text-xs uppercase transition-all flex items-center justify-center gap-2 shadow-lg border-2 ${
+                            cart.length === 0 
+                            ? 'bg-gray-800 text-gray-500 opacity-50 cursor-not-allowed border-gray-700' 
+                            : 'bg-gray-700 text-white hover:bg-gray-600 border-gray-500'
+                          }`}
+                        >
+                          <Printer size={16} /> Imprimir Pre-Cuenta (Mesa)
+                        </motion.button>
+
+                        <motion.button 
+                          whileTap={{ scale: 0.98 }}
+                          onClick={handleCheckout}
+                          disabled={cart.length === 0}
+                          className={`w-full py-6 rounded-3xl font-black text-2xl shadow-[0_10px_0_0_rgba(21,128,61,1)] transition-all active:translate-y-1 active:shadow-none flex items-center justify-center gap-3 ${
+                            cart.length === 0 
+                            ? 'bg-gray-400 cursor-not-allowed shadow-none' 
+                            : 'bg-green-500 hover:bg-green-400 text-white'
+                          }`}
+                        >
+                          <CreditCard size={28} /> COBRAR AHORA
+                        </motion.button>
+
+                        <motion.button 
+                          whileTap={{ scale: 0.98 }}
+                          onClick={() => setCurrentView('ventas_historial')}
+                          className="w-full mt-4 bg-white border-4 border-blue-600 text-blue-600 py-6 rounded-3xl font-black text-xl uppercase italic tracking-tighter shadow-[0_10px_0_0_rgba(37,99,235,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3"
+                        >
+                          <History size={28} /> VENTAS DEL DÍA Y DEVOLUCIONES
+                        </motion.button>
+                      </div>
                     </div>
                   </div>
-
                   {/* Success Overlay */}
                   <AnimatePresence>
                     {showSuccess && (
@@ -5237,14 +5498,10 @@ export default function App() {
                               }
 
                               setCart(prev => {
-                                const existing = prev.find(item => item.id === productPendingWeight.id);
-                                if (existing) {
-                                  return prev.map(item => 
-                                    item.id === productPendingWeight.id ? { ...item, quantity: item.quantity + weight } : item
-                                  );
-                                }
+                                const newCartItemId = `${productPendingWeight.id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
                                 return [...prev, { 
                                   id: productPendingWeight.id, 
+                                  cartItemId: newCartItemId,
                                   name: productPendingWeight.description || productPendingWeight.name, 
                                   price: productPendingWeight.sellPrice || productPendingWeight.price, 
                                   costPrice: productPendingWeight.costPrice || 0,
@@ -5961,6 +6218,7 @@ export default function App() {
                             text: '¿Estás seguro de que deseas eliminar este producto?',
                             onConfirm: () => {
                               setProductsList(prev => prev.filter(p => p.id !== editingProductId));
+                              cloudSync.deleteProduct(editingProductId);
                               setProductMode('nuevo');
                               setEditingProductId(null);
                               setProductForm({
@@ -6449,6 +6707,7 @@ export default function App() {
                         onClick={() => {
                           if (confirm('¿Estás seguro de que deseas eliminar este producto?')) {
                             setProductsList(prev => prev.filter(p => p.id !== editingProductId));
+                            cloudSync.deleteProduct(editingProductId);
                             setProductMode('nuevo');
                             setEditingProductId(null);
                             setProductForm({
@@ -7036,6 +7295,7 @@ export default function App() {
                                     text: '¿Eliminar este cliente?',
                                     onConfirm: () => {
                                       setCustomersList(prev => prev.filter(c => c.id !== customer.id));
+                                      cloudSync.deleteCustomer(customer.id);
                                       if (editingCustomer?.id === customer.id) {
                                         setEditingCustomer(null);
                                         setCustomerForm({ name: '', phone: '', email: '', rnc: '', discountPercentage: 0, address: '' });
@@ -7356,6 +7616,13 @@ export default function App() {
                                   <Printer size={18} />
                                 </button>
                                 <button 
+                                  onClick={() => handleDownloadInvoicePDF(sale)}
+                                  className="text-gray-400 hover:text-purple-600 transition-colors p-2"
+                                  title="Descargar Factura PDF"
+                                >
+                                  <FileText size={18} />
+                                </button>
+                                <button 
                                   onClick={() => {
                                     setEditingSale(sale);
                                     setSaleEditForm({
@@ -7375,6 +7642,7 @@ export default function App() {
                                         text: '¿Está seguro de que desea anular esta venta? Esta acción no se puede deshacer.',
                                         onConfirm: () => {
                                           setSalesHistory(prev => prev.filter(s => s.id !== sale.id));
+                                          cloudSync.deleteSale(sale.id);
                                           showMessage('Venta anulada correctamente', 'success');
                                         }
                                       });
@@ -10163,26 +10431,28 @@ export default function App() {
             <motion.div 
               initial={{ scale: 0.9, y: 20 }}
               animate={{ scale: 1, y: 0 }}
-              className="bg-white w-full max-w-5xl rounded-xl shadow-2xl overflow-hidden flex flex-col md:flex-row border-2 border-gray-200"
+              className="bg-white w-full max-w-4xl max-h-[90vh] rounded-3xl shadow-2xl overflow-hidden flex flex-col md:flex-row border-4 border-blue-600 relative"
             >
               {/* Área Principal */}
-              <div className="flex-1 flex flex-col bg-gray-50">
+              <div className="flex-1 flex flex-col bg-gray-50 overflow-hidden md:h-full">
                 {/* Header Azul */}
-                <div className="bg-blue-600 p-3 flex justify-between items-center text-white font-black italic">
+                <div className="bg-blue-600 p-3.5 flex justify-between items-center text-white font-black italic shrink-0">
                   <span className="text-xl tracking-wider">COBRAR</span>
                   <button onClick={() => setIsCheckoutOpen(false)} className="hover:bg-blue-700 p-1 rounded">
                     <X size={24} />
                   </button>
                 </div>
 
-                <div className="p-8 flex-1 flex flex-col items-center justify-center text-center">
-                  <h3 className="text-2xl font-bold text-gray-600 mb-2">Total a Cobrar</h3>
-                  <div className="text-8xl font-black text-blue-700 mb-12">
+                <div className="flex-1 flex flex-col overflow-hidden min-h-0">
+                  {/* FORMULARIO DE COBRO */}
+                  <div className="flex-1 p-6 lg:p-8 flex flex-col items-center justify-center text-center bg-white overflow-y-auto">
+                  <h3 className="text-xl font-bold text-gray-500 mb-1">Total a Cobrar</h3>
+                  <div className="text-6xl sm:text-7xl font-black text-blue-700 mb-8">
                     ${(Number(total) || 0).toFixed(2)}
                   </div>
 
                   {/* Métodos de Pago */}
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-4 w-full max-w-4xl mb-12">
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 w-full max-w-2xl mb-8">
                     {[
                       { id: 'efectivo', label: 'Efectivo', icon: Banknote, color: 'bg-blue-500' },
                       { id: 'financiamiento', label: 'Financiar', icon: CreditCard, color: 'bg-yellow-500' },
@@ -10193,17 +10463,17 @@ export default function App() {
                       <button
                         key={method.id}
                         onClick={() => setPaymentMethod(method.id)}
-                        className={`flex flex-col items-center gap-2 group transition-all ${paymentMethod === method.id ? 'scale-110' : 'opacity-60 hover:opacity-100'}`}
+                        className={`flex flex-col items-center gap-1.5 group transition-all ${paymentMethod === method.id ? 'scale-105' : 'opacity-60 hover:opacity-100'}`}
                       >
-                        <div className={`p-4 rounded-xl shadow-lg text-white transition-transform ${method.color} ${paymentMethod === method.id ? 'ring-4 ring-blue-200' : ''}`}>
-                          <method.icon size={32} />
+                        <div className={`p-3.5 rounded-xl shadow-md text-white transition-transform ${method.color} ${paymentMethod === method.id ? 'ring-4 ring-blue-200' : ''}`}>
+                          <method.icon size={28} />
                         </div>
-                        <span className={`text-xs font-black uppercase ${paymentMethod === method.id ? 'text-blue-700' : 'text-gray-500'}`}>
+                        <span className={`text-[11px] font-black uppercase ${paymentMethod === method.id ? 'text-blue-700' : 'text-gray-500'}`}>
                           {method.label}
                         </span>
                         {paymentMethod === method.id && (
                           <motion.div layoutId="active-arrow" className="text-blue-600">
-                            <div className="w-0 h-0 border-l-[8px] border-l-transparent border-r-[8px] border-r-transparent border-t-[8px] border-t-current" />
+                            <div className="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[6px] border-t-current" />
                           </motion.div>
                         )}
                       </button>
@@ -10469,9 +10739,10 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            </div>
 
               {/* Sidebar de Acciones */}
-              <div className="w-full md:w-[320px] bg-blue-50 p-6 border-l-2 border-gray-200 flex flex-col gap-4">
+              <div className="w-full md:w-[325px] bg-blue-50 p-6 border-l-2 border-gray-200 flex flex-col gap-4 overflow-y-auto shrink-0 md:h-full">
                 <button 
                   onClick={() => confirmSale('print')}
                   className="w-full bg-white border-2 border-gray-300 p-4 rounded-lg flex items-center gap-3 hover:bg-blue-600 hover:text-white hover:border-blue-600 transition-all group"
@@ -10508,6 +10779,19 @@ export default function App() {
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">F2</div>
                     <div className="font-bold leading-tight">Cobrar solo registrando la venta</div>
+                  </div>
+                </button>
+
+                <button 
+                  onClick={() => confirmSale('pdf')}
+                  className="w-full bg-white border-2 border-purple-300 p-4 rounded-lg flex items-center gap-3 hover:bg-purple-600 hover:text-white hover:border-purple-600 transition-all group shadow-sm"
+                >
+                  <div className="bg-purple-50 p-2 rounded group-hover:bg-purple-500">
+                    <FileText size={20} className="text-purple-600 group-hover:text-white" />
+                  </div>
+                  <div className="text-left">
+                    <div className="text-[10px] font-black opacity-60">F5</div>
+                    <div className="font-bold leading-tight">Descargar Factura en PDF</div>
                   </div>
                 </button>
 
