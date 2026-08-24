@@ -14,6 +14,7 @@ import {
   CreditCard,
   User,
   ArrowRight,
+  ArrowLeft,
   Banknote,
   DollarSign,
   Ticket,
@@ -528,7 +529,8 @@ export default function App() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [businessInfo, setBusinessInfo] = useState<any>(null);
   const [allBusinesses, setAllBusinesses] = useState<any[]>([]);
-  const [showEmailForm, setShowEmailForm] = useState(true);
+  const [showCloudModal, setShowCloudModal] = useState(false);
+  const [showEmailForm, setShowEmailForm] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
 
@@ -719,6 +721,7 @@ export default function App() {
       // Limpiar password y cerrar formularios
       setAuthPassword('');
       setShowEmailForm(false);
+      setShowCloudModal(false);
       
       // Intentar login inmediato con un admin o fallback
       const admin = usersList.find(u => u.role === 'admin' && u.active) || usersList[0] || DEFAULT_ADMIN;
@@ -2355,18 +2358,42 @@ export default function App() {
     reader.readAsBinaryString(file);
   };
 
+  const getProductDepartment = (p: any): string => {
+    if (!p) return 'Sin Departamento';
+    return (p.department || p.category || 'Sin Departamento').toString().trim() || 'Sin Departamento';
+  };
+
+  const availableDepartments = useMemo(() => {
+    const deptSet = new Set<string>();
+    departments.forEach(d => {
+      if (d && d.trim()) deptSet.add(d.trim());
+    });
+    productsList.forEach(p => {
+      const d = getProductDepartment(p);
+      if (d) deptSet.add(d);
+    });
+    if (deptSet.size === 0) deptSet.add('Sin Departamento');
+    return ['Todos', ...Array.from(deptSet)];
+  }, [departments, productsList]);
+
   const filteredProducts = useMemo(() => {
-    if (!searchTerm.trim()) return [];
-    const lowerTerm = searchTerm.toLowerCase();
-    return productsList.filter(p => 
-      (p.name && p.name.toLowerCase().includes(lowerTerm)) ||
-      (p.description && p.description.toLowerCase().includes(lowerTerm)) ||
-      (p.category && p.category.toLowerCase().includes(lowerTerm)) ||
-      (p.department && p.department.toLowerCase().includes(lowerTerm)) ||
-      (p.barcode && p.barcode.toString().includes(searchTerm)) ||
-      (p.id && p.id.toString().includes(searchTerm))
-    );
-  }, [searchTerm, productsList]);
+    const lowerTerm = searchTerm.toLowerCase().trim();
+    let list = productsList;
+    if (lowerTerm) {
+      list = list.filter(p => 
+        (p.name && p.name.toLowerCase().includes(lowerTerm)) ||
+        (p.description && p.description.toLowerCase().includes(lowerTerm)) ||
+        (p.category && p.category.toLowerCase().includes(lowerTerm)) ||
+        (p.department && p.department.toLowerCase().includes(lowerTerm)) ||
+        (p.barcode && p.barcode.toString().includes(searchTerm.trim())) ||
+        (p.id && p.id.toString().includes(searchTerm.trim()))
+      );
+    }
+    if (selectedDeptFilter !== 'Todos') {
+      list = list.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
+    }
+    return list;
+  }, [searchTerm, productsList, selectedDeptFilter]);
 
   const filteredSalesHistory = useMemo(() => {
     return salesHistory.filter(sale => {
@@ -2396,7 +2423,7 @@ export default function App() {
   const quickProducts = useMemo(() => {
     let list = productsList;
     if (selectedDeptFilter !== 'Todos') {
-      list = list.filter(p => p.category === selectedDeptFilter);
+      list = list.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
     }
     return list;
   }, [productsList, selectedDeptFilter]);
@@ -3488,6 +3515,542 @@ export default function App() {
     }
   };
 
+  const handleExportCortePDF = () => {
+    try {
+      const doc = new jsPDF({
+        unit: 'mm',
+        format: 'a4',
+        orientation: 'portrait'
+      });
+
+      const storeName = (ticketConfig?.storeName || 'Y.G Facturación').trim();
+      const address = ticketConfig?.address || '';
+      const phone = ticketConfig?.phone || '';
+      const rnc = ticketConfig?.rnc || '';
+      const hasLogo = ticketConfig?.showLogo && ticketConfig?.logo;
+
+      let y = 15;
+
+      // Top color strip
+      doc.setFillColor(234, 179, 8); // Amber-500
+      doc.rect(0, 0, 210, 6, 'F');
+
+      // Header section
+      let logoBottomY = 15;
+      if (hasLogo) {
+        try {
+          const imgData = ticketConfig.logo;
+          const format = imgData.includes('data:image/png') ? 'PNG' : 'JPEG';
+          doc.addImage(imgData, format, 15, 10, 45, 18);
+          logoBottomY = 30;
+        } catch (e) {
+          logoBottomY = 15;
+        }
+      }
+
+      let detailsY = hasLogo ? logoBottomY + 2 : 15;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(30, 30, 30);
+      doc.text(storeName.toUpperCase(), 15, detailsY);
+      detailsY += 4.5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(100, 100, 100);
+
+      if (address) {
+        doc.text(address, 15, detailsY);
+        detailsY += 3.8;
+      }
+      if (phone || rnc) {
+        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| RNC: ${rnc}` : ''}`, 15, detailsY);
+        detailsY += 3.8;
+      }
+
+      // Right Header Box (Corte Meta)
+      doc.setFillColor(254, 243, 199); // Amber-100
+      doc.roundedRect(125, 10, 70, 27, 3, 3, 'F');
+      doc.setDrawColor(245, 158, 11); // Amber-500
+      doc.roundedRect(125, 10, 70, 27, 3, 3, 'S');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(180, 83, 9); // Amber-700
+      doc.text('CORTE DE CAJA', 130, 16.5);
+
+      doc.setFontSize(8);
+      doc.setTextColor(60, 60, 60);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`Fecha Corte: ${corteDate || new Date().toISOString().split('T')[0]}`, 130, 22);
+      doc.text(`Generado: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 130, 26.5);
+      doc.text(`Cajero: ${currentUser?.name || 'Administrador'}`, 130, 31);
+
+      y = Math.max(42, detailsY + 4);
+
+      // Financial Summary Values
+      const tInitial = Number(initialCash || 0);
+      const tCash = Number(dailySummary?.cash || 0);
+      const tDolares = Number(dailySummary?.dolares || 0);
+      const tCard = Number(dailySummary?.card || 0);
+      const tTransfer = Number(dailySummary?.transfer || 0);
+      const tExpenses = Number(dailySummary?.expenses || 0);
+      const tExpected = tInitial + tCash + tDolares;
+      const tDiff = countedCash - (tInitial + tCash);
+      const tProfit = Number(profitStats?.diario || 0);
+
+      // Section 1: Resumen Financiero
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(30, 30, 30);
+      doc.text('1. RESUMEN FINANCIERO DE CAJA', 15, y);
+      y += 4;
+
+      const boxW = 42;
+      const boxH = 15;
+      const boxGap = 4;
+      
+      // Box 1: Fondo Inicial
+      doc.setFillColor(245, 245, 245);
+      doc.roundedRect(15, y, boxW, boxH, 2, 2, 'F');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 100, 100);
+      doc.setFont('helvetica', 'bold');
+      doc.text('FONDO INICIAL', 18, y + 4.5);
+      doc.setFontSize(10);
+      doc.setTextColor(30, 30, 30);
+      doc.text(`$${tInitial.toFixed(2)}`, 18, y + 11);
+
+      // Box 2: Efectivo Neto
+      doc.setFillColor(240, 253, 244);
+      doc.roundedRect(15 + (boxW + boxGap), y, boxW, boxH, 2, 2, 'F');
+      doc.setFontSize(6.5);
+      doc.setTextColor(22, 101, 52);
+      doc.text('EFECTIVO NETO', 15 + (boxW + boxGap) + 3, y + 4.5);
+      doc.setFontSize(10);
+      doc.text(`$${tCash.toFixed(2)}`, 15 + (boxW + boxGap) + 3, y + 11);
+
+      // Box 3: Bancos / Tarjetas
+      doc.setFillColor(239, 246, 255);
+      doc.roundedRect(15 + (boxW + boxGap) * 2, y, boxW, boxH, 2, 2, 'F');
+      doc.setFontSize(6.5);
+      doc.setTextColor(29, 78, 216);
+      doc.text('BANCOS / TARJETAS', 15 + (boxW + boxGap) * 2 + 3, y + 4.5);
+      doc.setFontSize(10);
+      doc.text(`$${(tCard + tTransfer).toFixed(2)}`, 15 + (boxW + boxGap) * 2 + 3, y + 11);
+
+      // Box 4: Balance Esperado
+      doc.setFillColor(254, 243, 199);
+      doc.roundedRect(15 + (boxW + boxGap) * 3, y, boxW, boxH, 2, 2, 'F');
+      doc.setFontSize(6.5);
+      doc.setTextColor(180, 83, 9);
+      doc.text('BALANCE ESPERADO', 15 + (boxW + boxGap) * 3 + 3, y + 4.5);
+      doc.setFontSize(10);
+      doc.setTextColor(185, 28, 28);
+      doc.text(`$${tExpected.toFixed(2)}`, 15 + (boxW + boxGap) * 3 + 3, y + 11);
+
+      y += boxH + 4;
+
+      // Sub-row metrics
+      doc.setFillColor(250, 250, 250);
+      doc.roundedRect(15, y, 180, 14, 2, 2, 'F');
+      doc.setDrawColor(230, 230, 230);
+      doc.roundedRect(15, y, 180, 14, 2, 2, 'S');
+
+      doc.setFontSize(7.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(80, 80, 80);
+      doc.text(`Ventas USD: $${tDolares.toFixed(2)}`, 18, y + 5);
+      doc.text(`Total Egresos: -$${tExpenses.toFixed(2)}`, 60, y + 5);
+      doc.text(`Efectivo Contado: $${countedCash.toFixed(2)}`, 110, y + 5);
+      
+      doc.setFont('helvetica', 'bold');
+      if (tDiff === 0) {
+        doc.setTextColor(37, 99, 235);
+        doc.text(`Diferencia: $0.00 (Cuadre Exacto)`, 18, y + 10.5);
+      } else if (tDiff > 0) {
+        doc.setTextColor(22, 163, 74);
+        doc.text(`Diferencia: +$${tDiff.toFixed(2)} (Sobrante)`, 18, y + 10.5);
+      } else {
+        doc.setTextColor(220, 38, 38);
+        doc.text(`Diferencia: -$${Math.abs(tDiff).toFixed(2)} (Faltante)`, 18, y + 10.5);
+      }
+
+      doc.setTextColor(31, 41, 55);
+      doc.text(`Beneficio Neto: $${tProfit.toFixed(2)}`, 110, y + 10.5);
+
+      y += 19;
+
+      // 2-Column Section: Desglose Denominaciones (Left) + Ventas por Departamento (Right)
+      const start2ColY = y;
+      
+      // Left: Arqueo / Denominaciones
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 30, 30);
+      doc.text('2. DESGLOSE DE EFECTIVO (ARQUEO)', 15, y);
+      y += 3.5;
+
+      const denoms = [
+        { val: 2000, label: 'RD$ 2,000' },
+        { val: 1000, label: 'RD$ 1,000' },
+        { val: 500, label: 'RD$ 500' },
+        { val: 200, label: 'RD$ 200' },
+        { val: 100, label: 'RD$ 100' },
+        { val: 50, label: 'RD$ 50' },
+        { val: 25, label: 'RD$ 25 (M)' },
+        { val: 10, label: 'RD$ 10 (M)' },
+        { val: 5, label: 'RD$ 5 (M)' },
+        { val: 1, label: 'RD$ 1 (M)' },
+      ];
+
+      doc.setFillColor(243, 244, 246);
+      doc.rect(15, y, 85, 4.5, 'F');
+      doc.setFontSize(7);
+      doc.setTextColor(80, 80, 80);
+      doc.text('Denominación', 17, y + 3.2);
+      doc.text('Cant.', 55, y + 3.2);
+      doc.text('Subtotal', 78, y + 3.2);
+      y += 5;
+
+      denoms.forEach((den) => {
+        const count = cashDenominations[den.val.toString()] || 0;
+        const sub = count * den.val;
+        doc.setFont('helvetica', count > 0 ? 'bold' : 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(count > 0 ? 20 : 120, count > 0 ? 20 : 120, count > 0 ? 20 : 120);
+        doc.text(den.label, 17, y + 3);
+        doc.text(count.toString(), 58, y + 3);
+        doc.text(`$${sub.toLocaleString()}`, 78, y + 3);
+        
+        doc.setDrawColor(245, 245, 245);
+        doc.line(15, y + 4.2, 100, y + 4.2);
+        y += 4.2;
+      });
+
+      doc.setFillColor(243, 244, 246);
+      doc.rect(15, y, 85, 5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(30, 30, 30);
+      doc.text('TOTAL CONTADO:', 17, y + 3.5);
+      doc.text(`$${countedCash.toFixed(2)}`, 76, y + 3.5);
+
+      const leftColEndY = y + 7;
+
+      // Right Column: Ventas por Departamento
+      let rightY = start2ColY;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 30, 30);
+      doc.text('3. VENTAS POR DEPARTAMENTO', 110, rightY);
+      rightY += 3.5;
+
+      doc.setFillColor(243, 244, 246);
+      doc.rect(110, rightY, 85, 4.5, 'F');
+      doc.setFontSize(7);
+      doc.setTextColor(80, 80, 80);
+      doc.text('Departamento', 112, rightY + 3.2);
+      doc.text('Unds', 152, rightY + 3.2);
+      doc.text('Total', 176, rightY + 3.2);
+      rightY += 5;
+
+      if (departmentSalesSummary.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(140, 140, 140);
+        doc.text('Sin ventas por departamento registradas.', 112, rightY + 3.5);
+        rightY += 7;
+      } else {
+        departmentSalesSummary.forEach((dept: any) => {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(40, 40, 40);
+          const truncatedName = dept.name.length > 20 ? dept.name.slice(0, 18) + '...' : dept.name;
+          doc.text(truncatedName, 112, rightY + 3);
+          doc.setFont('helvetica', 'normal');
+          doc.text(`${dept.totalQty}`, 154, rightY + 3);
+          doc.text(`$${Number(dept.totalSales || 0).toFixed(2)}`, 174, rightY + 3);
+
+          doc.setDrawColor(245, 245, 245);
+          doc.line(110, rightY + 4.2, 195, rightY + 4.2);
+          rightY += 4.2;
+        });
+      }
+
+      // Services / Turnos por Personal (if any)
+      if (employeeTurnosSummary.length > 0) {
+        rightY += 3;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(30, 30, 30);
+        doc.text('4. SERVICIOS / TURNOS PERSONAL', 110, rightY);
+        rightY += 3.5;
+
+        doc.setFillColor(243, 244, 246);
+        doc.rect(110, rightY, 85, 4.5, 'F');
+        doc.setFontSize(7);
+        doc.setTextColor(80, 80, 80);
+        doc.text('Personal', 112, rightY + 3.2);
+        doc.text('Turnos', 152, rightY + 3.2);
+        doc.text('Monto', 176, rightY + 3.2);
+        rightY += 5;
+
+        employeeTurnosSummary.forEach((emp: any) => {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(40, 40, 40);
+          const empName = emp.name.length > 20 ? emp.name.slice(0, 18) + '...' : emp.name;
+          doc.text(empName, 112, rightY + 3);
+          doc.setFont('helvetica', 'normal');
+          doc.text(`${emp.totalTurns}`, 155, rightY + 3);
+          doc.text(`$${Number(emp.totalSales || 0).toFixed(2)}`, 174, rightY + 3);
+
+          doc.setDrawColor(245, 245, 245);
+          doc.line(110, rightY + 4.2, 195, rightY + 4.2);
+          rightY += 4.2;
+        });
+      }
+
+      y = Math.max(leftColEndY, rightY) + 3;
+
+      // Movimientos del Día (Table)
+      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+      if (y > 230) {
+        doc.addPage();
+        y = 15;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 30, 30);
+      doc.text(`5. MOVIMIENTOS Y TRANSACCIONES DEL DÍA (${txs.length} Registros)`, 15, y);
+      y += 3.5;
+
+      doc.setFillColor(243, 244, 246);
+      doc.rect(15, y, 180, 5, 'F');
+      doc.setFontSize(7);
+      doc.setTextColor(80, 80, 80);
+      doc.text('Hora', 17, y + 3.5);
+      doc.text('Tipo / Concepto', 35, y + 3.5);
+      doc.text('Cliente / Detalle', 85, y + 3.5);
+      doc.text('Método', 140, y + 3.5);
+      doc.text('Monto', 178, y + 3.5);
+      y += 5.5;
+
+      if (txs.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(140, 140, 140);
+        doc.text('No hay movimientos registrados para esta fecha.', 17, y + 3.5);
+        y += 7;
+      } else {
+        txs.forEach((tx: any) => {
+          if (y > 275) {
+            doc.addPage();
+            y = 15;
+            doc.setFillColor(243, 244, 246);
+            doc.rect(15, y, 180, 5, 'F');
+            doc.setFontSize(7);
+            doc.setTextColor(80, 80, 80);
+            doc.text('Hora', 17, y + 3.5);
+            doc.text('Tipo / Concepto', 35, y + 3.5);
+            doc.text('Cliente / Detalle', 85, y + 3.5);
+            doc.text('Método', 140, y + 3.5);
+            doc.text('Monto', 178, y + 3.5);
+            y += 5.5;
+          }
+
+          const txDate = tx.date ? new Date(tx.date) : new Date();
+          const timeStr = !isNaN(txDate.getTime()) 
+            ? txDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+            : '';
+          const txType = (tx.type || 'Movimiento').slice(0, 26);
+          const txCust = (tx.customer || tx.note || 'General').slice(0, 30);
+          const txMethod = (tx.method || 'Efectivo').toUpperCase();
+          const amtStr = `${tx.isExpense ? '-' : ''}$${Number(tx.amount || 0).toFixed(2)}`;
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.8);
+          doc.setTextColor(tx.isExpense ? 220 : 40, tx.isExpense ? 38 : 40, tx.isExpense ? 38 : 40);
+          
+          doc.text(timeStr, 17, y + 3);
+          doc.text(txType, 35, y + 3);
+          doc.text(txCust, 85, y + 3);
+          doc.text(txMethod, 140, y + 3);
+          doc.text(amtStr, 178, y + 3);
+
+          doc.setDrawColor(245, 245, 245);
+          doc.line(15, y + 4.2, 195, y + 4.2);
+          y += 4.2;
+        });
+      }
+
+      // Signatures & Footer
+      if (y > 255) {
+        doc.addPage();
+        y = 20;
+      } else {
+        y += 6;
+      }
+
+      doc.setDrawColor(150, 150, 150);
+      doc.line(25, y + 14, 85, y + 14);
+      doc.line(125, y + 14, 185, y + 14);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(80, 80, 80);
+      doc.text('Firma Cajero / Responsable', 32, y + 18);
+      doc.text('Firma Supervisor / Gerente', 133, y + 18);
+
+      y += 22;
+      doc.setFontSize(6.5);
+      doc.setTextColor(150, 150, 150);
+      doc.text(`Documento generado por Y.G Facturación el ${new Date().toLocaleString()}`, 105, y, { align: 'center' });
+
+      const safeDateStr = (corteDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '_');
+      doc.save(`Corte_De_Caja_${safeDateStr}.pdf`);
+      showMessage('Corte de caja exportado a PDF exitosamente', 'success');
+    } catch (err) {
+      console.error("Error exporting Corte PDF:", err);
+      showMessage('Error al generar el archivo PDF del corte', 'error');
+    }
+  };
+
+  const handleExportCorteExcel = () => {
+    try {
+      const tInitial = Number(initialCash || 0);
+      const tCash = Number(dailySummary?.cash || 0);
+      const tDolares = Number(dailySummary?.dolares || 0);
+      const tCard = Number(dailySummary?.card || 0);
+      const tTransfer = Number(dailySummary?.transfer || 0);
+      const tExpenses = Number(dailySummary?.expenses || 0);
+      const tExpected = tInitial + tCash + tDolares;
+      const tDiff = countedCash - (tInitial + tCash);
+      const tProfit = Number(profitStats?.diario || 0);
+
+      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+
+      const workbook = XLSX.utils.book_new();
+
+      // Sheet 1: Resumen General
+      const summaryData: any[] = [
+        ['REPORTE DE CORTE DE CAJA'],
+        ['Tienda / Negocio:', ticketConfig?.storeName || 'Y.G Facturación'],
+        ['Dirección:', ticketConfig?.address || 'N/A'],
+        ['Teléfono / RNC:', `${ticketConfig?.phone || 'N/A'} | RNC: ${ticketConfig?.rnc || 'N/A'}`],
+        ['Fecha del Corte:', corteDate || new Date().toISOString().split('T')[0]],
+        ['Fecha y Hora de Emisión:', new Date().toLocaleString()],
+        ['Cajero / Responsable:', currentUser?.name || 'Administrador'],
+        [],
+        ['1. BALANCE Y RESUMEN FINANCIERO'],
+        ['Concepto', 'Monto ($)'],
+        ['Fondo Inicial (Base en Caja)', tInitial],
+        ['Ventas en Efectivo', tCash],
+        ['Ventas en Dólares (USD)', tDolares],
+        ['Ventas con Tarjetas', tCard],
+        ['Ventas por Transferencia Bancaria', tTransfer],
+        ['Total Bancos / No Físico', tCard + tTransfer],
+        ['Total Egresos / Gastos Registrados', -tExpenses],
+        ['Balance Esperado en Caja (Efectivo + Dólares + Base)', tExpected],
+        ['Total Efectivo Contado (Arqueo)', countedCash],
+        ['Diferencia de Caja', tDiff],
+        ['Estado del Cuadre', tDiff === 0 ? 'CUADRADO EXACTO' : tDiff > 0 ? 'SOBRANTE' : 'FALTANTE'],
+        ['Beneficio Neto Estimado del Día', tProfit],
+        [],
+        ['2. DESGLOSE DE EFECTIVO (ARQUEO)'],
+        ['Denominación', 'Cantidad', 'Subtotal ($)'],
+        ...[
+          { val: 2000, label: 'RD$ 2,000' },
+          { val: 1000, label: 'RD$ 1,000' },
+          { val: 500, label: 'RD$ 500' },
+          { val: 200, label: 'RD$ 200' },
+          { val: 100, label: 'RD$ 100' },
+          { val: 50, label: 'RD$ 50' },
+          { val: 25, label: 'RD$ 25 (M)' },
+          { val: 10, label: 'RD$ 10 (M)' },
+          { val: 5, label: 'RD$ 5 (M)' },
+          { val: 1, label: 'RD$ 1 (M)' },
+        ].map(den => {
+          const count = cashDenominations[den.val.toString()] || 0;
+          return [den.label, count, count * den.val];
+        }),
+        ['TOTAL ARQUEO CONTADO', '', countedCash],
+        [],
+        ['3. VENTAS POR DEPARTAMENTO / CATEGORÍA'],
+        ['Departamento', 'Unidades Vendidas', 'Total Vendido ($)', '% del Total'],
+        ...(departmentSalesSummary.length > 0 ? departmentSalesSummary.map((dept: any) => {
+          const totalSalesAll = departmentSalesSummary.reduce((acc: number, d: any) => acc + d.totalSales, 0);
+          const pct = totalSalesAll > 0 ? ((dept.totalSales / totalSalesAll) * 100).toFixed(1) + '%' : '0%';
+          return [dept.name, dept.totalQty, dept.totalSales, pct];
+        }) : [['Sin ventas registradas en departamentos', 0, 0, '0%']]),
+        [],
+        ['4. SERVICIOS POR PERSONAL DE TRABAJO (TURNOS)'],
+        ['Personal', 'Área', 'Turnos / Servicios', 'Total Recaudado ($)', 'Detalle de Servicios'],
+        ...(employeeTurnosSummary.length > 0 ? employeeTurnosSummary.map((emp: any) => {
+          const foundEmpInfo = (employeesList || []).find((e: any) => e.name.toLowerCase().trim() === emp.name.toLowerCase().trim());
+          const itemsStr = emp.items.map((it: any) => `${it.name} (x${it.qty})`).join(', ');
+          return [emp.name, foundEmpInfo?.area || 'General', emp.totalTurns, emp.totalSales, itemsStr];
+        }) : [['Sin servicios de personal registrados', '', 0, 0, '']])
+      ];
+
+      const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
+      wsSummary['!cols'] = [
+        { wch: 35 },
+        { wch: 20 },
+        { wch: 20 },
+        { wch: 15 },
+        { wch: 40 }
+      ];
+      XLSX.utils.book_append_sheet(workbook, wsSummary, "Resumen Corte");
+
+      // Sheet 2: Movimientos del Día
+      const movementsData: any[] = [
+        ['Hora', 'Tipo / Concepto', 'Detalle / Nota', 'Cliente', 'Método de Pago', 'Info Banco / Ref', 'Tipo Movimiento', 'Monto ($)']
+      ];
+
+      txs.forEach((tx: any) => {
+        const txDate = tx.date ? new Date(tx.date) : new Date();
+        const timeStr = !isNaN(txDate.getTime()) 
+          ? txDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) 
+          : '';
+        const refStr = tx.transferInfo ? `${tx.transferInfo.bank || ''} - ${tx.transferInfo.reference || ''}` : (tx.cardInfo ? `Ref: ${tx.cardInfo.reference || ''}` : '');
+        movementsData.push([
+          timeStr,
+          tx.type || 'Movimiento',
+          tx.note || '',
+          tx.customer || 'General',
+          tx.method || 'Efectivo',
+          refStr,
+          tx.isExpense ? 'EGRESO' : 'INGRESO',
+          tx.isExpense ? -Number(tx.amount || 0) : Number(tx.amount || 0)
+        ]);
+      });
+
+      const wsMovements = XLSX.utils.aoa_to_sheet(movementsData);
+      wsMovements['!cols'] = [
+        { wch: 12 },
+        { wch: 25 },
+        { wch: 30 },
+        { wch: 25 },
+        { wch: 16 },
+        { wch: 25 },
+        { wch: 15 },
+        { wch: 15 }
+      ];
+      XLSX.utils.book_append_sheet(workbook, wsMovements, "Movimientos del Día");
+
+      const safeDateStr = (corteDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '_');
+      XLSX.writeFile(workbook, `Corte_De_Caja_${safeDateStr}.xlsx`);
+      showMessage('Corte de caja exportado a Excel exitosamente', 'success');
+    } catch (err) {
+      console.error("Error exporting Corte Excel:", err);
+      showMessage('Error al generar el archivo Excel del corte', 'error');
+    }
+  };
+
   const handleResetTurnCounter = () => {
     setConfirmDialog({
       text: '¿Deseas reiniciar el contador de turnos al #1?',
@@ -4106,23 +4669,27 @@ export default function App() {
 
     // Simulate saving
     if (productMode === 'nuevo') {
+      const assignedDept = productForm.department || 'Sin Departamento';
       const newProduct = {
         ...productForm,
         id: parseInt(productForm.barcode) || Math.floor(Math.random() * 10000),
         name: productForm.description,
         price: productForm.sellPrice,
-        category: productForm.department,
+        category: assignedDept,
+        department: assignedDept,
         stock: productForm.currentStock
       };
       setProductsList(prev => [...prev, newProduct]);
       cloudSync.saveProduct(newProduct);
     } else {
+      const assignedDept = productForm.department || 'Sin Departamento';
       const updatedProduct = { 
         ...productsList.find(p => p.id === editingProductId), 
         ...productForm,
         name: productForm.description, 
         price: productForm.sellPrice, 
-        category: productForm.department, 
+        category: assignedDept, 
+        department: assignedDept,
         stock: productForm.currentStock 
       };
       setProductsList(prev => prev.map(p => 
@@ -4250,90 +4817,7 @@ export default function App() {
               <div className="space-y-4 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
                 {!selectedUserForLogin ? (
                   <>
-                    {/* Email Login Section */}
-                    <div className="mb-6 p-6 bg-blue-50/50 rounded-[2rem] border-4 border-blue-100/50 flex flex-col items-center group hover:bg-blue-50 hover:border-blue-200 transition-all">
-                       <div className="bg-white p-3 rounded-2xl shadow-sm border-2 border-blue-100 mb-3 group-hover:scale-110 transition-transform">
-                          <User size={32} className="text-blue-500" />
-                       </div>
-                       <h3 className="text-lg font-black text-blue-700 uppercase italic tracking-tighter mb-4 text-center">Inicie Sesión en el Sistema</h3>
-                       
-                       {!fbUser ? (
-                           <form onSubmit={handleEmailAuth} className="w-full space-y-3 p-2 bg-white rounded-2xl border-2 border-blue-100 shadow-sm">
-                              <div className="space-y-1">
-                                 <label className="text-[9px] font-black text-gray-400 uppercase tracking-widest ml-1">Correo Electrónico</label>
-                                 <input 
-                                   type="email" 
-                                   value={authEmail}
-                                   onChange={(e) => setAuthEmail(e.target.value)}
-                                   placeholder="tu@negocio.com"
-                                   className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl px-4 py-3 text-xs font-bold focus:border-blue-400 outline-none transition-all"
-                                   required
-                                 />
-                              </div>
-                              <div className="space-y-1">
-                                 <label className="text-[9px] font-black text-gray-400 uppercase tracking-widest ml-1">Contraseña</label>
-                                 <input 
-                                   type="password" 
-                                   value={authPassword}
-                                   onChange={(e) => setAuthPassword(e.target.value)}
-                                   placeholder="••••••••"
-                                   className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl px-4 py-3 text-xs font-bold focus:border-blue-400 outline-none transition-all"
-                                   required
-                                 />
-                              </div>
-                              <div className="pt-2 flex flex-col gap-2">
-                                 <button 
-                                   type="submit"
-                                   disabled={isAuthLoading}
-                                   className="w-full bg-blue-600 text-white py-4 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-200 active:translate-y-1 transition-all disabled:opacity-50"
-                                 >
-                                   {isAuthLoading ? 'CONECTANDO...' : 'ENTRAR AL SISTEMA'}
-                                 </button>
-                              </div>
-                           </form>
-                       ) : (
-                         <div className="flex flex-col gap-4 w-full">
-                           <div className="flex items-center justify-between gap-4 bg-white px-5 py-4 rounded-3xl border-4 border-blue-100 w-full animate-in fade-in slide-in-from-top-2 shadow-xl">
-                              <div className="flex items-center gap-3 min-w-0">
-                                 <div className="bg-green-500 p-2 rounded-2xl text-white flex-shrink-0 shadow-lg shadow-green-200">
-                                    <Check size={16} />
-                                 </div>
-                                 <div className="min-w-0">
-                                    <p className="text-[10px] font-black text-green-500 uppercase tracking-widest leading-none mb-1">PROPIETARIO CONECTADO</p>
-                                    <p className="font-black text-blue-900 truncate text-sm italic">{fbUser.email}</p>
-                                 </div>
-                              </div>
-                              <button 
-                                 onClick={handleLogoutCloud}
-                                 className="p-2 bg-red-50 text-red-400 hover:text-red-600 rounded-xl transition-colors"
-                              >
-                                 <X size={20} />
-                              </button>
-                           </div>
-
-                           <button 
-                             onClick={() => {
-                               const admin = usersList.find(u => u.role === 'admin' && u.active) || usersList.find(u => u.active) || DEFAULT_ADMIN;
-                               if (admin) {
-                                 setCurrentUser(admin);
-                                 setShowLogin(false);
-                                 showMessage(`Acceso Maestro: Bienvenido de nuevo`, 'success');
-                               }
-                             }}
-                             className="w-full bg-blue-600 hover:bg-blue-500 text-white py-5 rounded-[2rem] font-black text-lg uppercase tracking-tighter shadow-2xl shadow-blue-300 active:translate-y-1 transition-all flex items-center justify-center gap-4 border-4 border-white"
-                           >
-                             <Zap size={24} className="text-yellow-400 fill-yellow-400" /> ¡ENTRAR AL SISTEMA AHORA!
-                           </button>
-                         </div>
-                       )}
-                    </div>
-
-                    <div className="relative flex items-center justify-center py-4">
-                        <div className="absolute inset-x-0 h-0.5 bg-gray-100" />
-                        <span className="relative bg-white px-4 text-[10px] font-black text-gray-300 uppercase tracking-[0.3em]">Cajeros del Negocio</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4 mt-4">
+                    <div className="grid grid-cols-2 gap-4">
                       {usersList.filter(u => u.active).map(user => (
                         <button
                           key={user.id}
@@ -4432,6 +4916,103 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Modal de Sincronización en la Nube */}
+      <AnimatePresence>
+        {showCloudModal && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[1000] bg-red-900/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-hidden"
+          >
+            <motion.div 
+              initial={{ scale: 0.9, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.9, y: 20 }}
+              className="w-full max-w-md bg-white rounded-[2.5rem] shadow-2xl p-6 sm:p-8 relative overflow-hidden border-4 border-blue-400"
+            >
+              <button 
+                onClick={() => setShowCloudModal(false)}
+                className="absolute top-5 right-5 p-2.5 bg-gray-100 hover:bg-gray-200 text-gray-600 rounded-2xl transition-colors"
+              >
+                <X size={20} />
+              </button>
+
+              <div className="flex flex-col items-center text-center mb-6">
+                <div className="bg-blue-100 p-4 rounded-2xl mb-3">
+                  <Cloud className="text-blue-600" size={40} />
+                </div>
+                <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter">Sincronización en la Nube</h3>
+                <p className="text-xs text-gray-400 font-bold uppercase tracking-wider mt-1">Conecte su cuenta para respaldo en tiempo real</p>
+              </div>
+
+              {!fbUser ? (
+                <form onSubmit={handleEmailAuth} className="space-y-4">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-gray-500 uppercase tracking-wider ml-1">Correo Electrónico</label>
+                    <input 
+                      type="email" 
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value)}
+                      placeholder="tu@negocio.com"
+                      className="w-full bg-gray-50 border-2 border-gray-200 rounded-xl px-4 py-3 text-sm font-bold focus:border-blue-500 outline-none transition-all"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-gray-500 uppercase tracking-wider ml-1">Contraseña</label>
+                    <input 
+                      type="password" 
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full bg-gray-50 border-2 border-gray-200 rounded-xl px-4 py-3 text-sm font-bold focus:border-blue-500 outline-none transition-all"
+                      required
+                    />
+                  </div>
+                  <button 
+                    type="submit"
+                    disabled={isAuthLoading}
+                    className="w-full bg-blue-600 hover:bg-blue-500 text-white py-4 rounded-xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-200 active:translate-y-1 transition-all disabled:opacity-50"
+                  >
+                    {isAuthLoading ? 'CONECTANDO...' : 'CONECTAR Y SINCRONIZAR'}
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-3 bg-green-50 p-4 rounded-2xl border-2 border-green-200">
+                    <CheckCircle2 className="text-green-600" size={24} />
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black text-green-700 uppercase tracking-wider">Conectado como</p>
+                      <p className="text-sm font-bold text-gray-800 truncate">{fbUser.email}</p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={() => {
+                      migrateToCloud();
+                      setShowCloudModal(false);
+                    }}
+                    disabled={isSyncing}
+                    className="w-full bg-blue-600 hover:bg-blue-500 text-white py-3.5 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2"
+                  >
+                    <Upload size={16} /> SINCRONIZAR DATOS AHORA
+                  </button>
+                  <button 
+                    onClick={() => {
+                      handleLogoutCloud();
+                      setShowCloudModal(false);
+                    }}
+                    className="w-full text-red-500 text-xs font-black uppercase tracking-wider py-2 hover:bg-red-50 rounded-lg transition-all"
+                  >
+                    Cerrar Sesión Cloud
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* 1. BARRA DE NAVEGACIÓN (ESTILO SEMÁFORO) */}
       <nav className="bg-red-700 sticky top-0 z-50 shadow-2xl border-b-4 border-red-800">
         {isDemoMode && (
@@ -4468,37 +5049,29 @@ export default function App() {
               </div>
               <h1 className="text-lg sm:text-2xl xl:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-3 shrink-0">Y.G</h1>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {isAuthLoading ? (
-                  <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
-                ) : fbUser ? (
-                  <div className="flex items-center gap-2 bg-red-800/50 px-2.5 py-1 rounded-full border border-red-600/50 backdrop-blur-sm">
-                    {isSyncing ? (
-                      <RefreshCw size={12} className="text-yellow-400 animate-spin" />
-                    ) : (
-                      <Cloud size={12} className="text-green-400" />
-                    )}
-                    <span className="text-[10px] font-black text-white/90 uppercase truncate max-w-[70px] sm:max-w-[120px] tracking-tight">
-                      {fbUser.displayName || fbUser.email?.split('@')[0]}
-                    </span>
-                    <button 
-                      onClick={handleLogoutCloud} 
-                      title="Cerrar sesión de la nube"
-                      className="ml-1 text-red-300 hover:text-white transition-colors p-0.5"
-                    >
-                      <LogOut size={12} />
-                    </button>
-                  </div>
-                ) : (
-                  <button 
-                    onClick={() => { setShowLogin(true); setShowEmailForm(true); }}
-                    className="flex items-center gap-1.5 bg-white/10 hover:bg-red-600/20 px-2.5 py-1 rounded-full border border-white/10 hover:border-red-400/50 transition-all group"
-                  >
-                    <CloudOff size={12} className="text-gray-400 group-hover:text-red-300" />
-                    <span className="text-[10px] font-black text-white/80 uppercase italic group-hover:text-white tracking-widest bg-clip-text">Sincronizar</span>
-                  </button>
-                )}
+              {/* Brand and Logo */}
+              <div className="flex items-center gap-2">
+                <span className="hidden md:inline-block text-[11px] font-black text-yellow-300 uppercase tracking-widest bg-red-800/60 px-2.5 py-1 rounded-lg border border-red-600/40">
+                  FACTURACIÓN
+                </span>
               </div>
+
+              {currentView !== 'ventas' && (
+                <button
+                  onClick={() => {
+                    setCurrentView('ventas');
+                    setProductMode('nuevo');
+                    setSelectedFinancingId(null);
+                    setEditingCustomer(null);
+                  }}
+                  className="flex items-center gap-1.5 bg-yellow-400 hover:bg-yellow-300 text-red-800 font-black text-xs px-3 py-1.5 rounded-xl shadow-md border-2 border-red-800 transition-all hover:scale-105 active:scale-95 shrink-0 cursor-pointer"
+                  title="Devolverse a Ventas"
+                >
+                  <ArrowLeft size={16} className="shrink-0 stroke-[3]" />
+                  <span className="uppercase tracking-tight font-black hidden sm:inline">VOLVER A VENTAS</span>
+                  <span className="uppercase tracking-tight font-black sm:hidden">VOLVER</span>
+                </button>
+              )}
             </div>
             
             <div className="hidden xl:flex items-center gap-1 xl:gap-2">
@@ -4586,6 +5159,24 @@ export default function App() {
                   <X size={24} />
                 </button>
               </div>
+
+              {currentView !== 'ventas' && (
+                <div className="px-4 pt-3 pb-1">
+                  <button
+                    onClick={() => {
+                      setCurrentView('ventas');
+                      setProductMode('nuevo');
+                      setSelectedFinancingId(null);
+                      setEditingCustomer(null);
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-red-800 py-3 rounded-2xl font-black text-sm uppercase tracking-wider shadow-lg border-2 border-red-800 transition-transform active:scale-95"
+                  >
+                    <ArrowLeft size={20} className="stroke-[3]" />
+                    <span>VOLVER A VENTAS</span>
+                  </button>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-2 no-scrollbar">
                 {[
@@ -4855,89 +5446,224 @@ export default function App() {
                     </div>
                   </div>
 
-                  {ventasDisplayMode === 'quick' && (
-                    <div className="flex gap-2 mb-6 overflow-x-auto pb-2 custom-scrollbar">
-                      {['Todos', ...departments].map(dept => (
+                  {/* Barra de Filtro de Departamentos siempre visible */}
+                  <div className="flex items-center gap-1.5 mb-4 overflow-x-auto pb-1.5 custom-scrollbar shrink-0">
+                    <div className="flex items-center gap-1.5 bg-yellow-400/90 text-red-800 px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider shrink-0 shadow-xs">
+                      <LayoutGrid size={14} />
+                      <span>DEPARTAMENTOS:</span>
+                    </div>
+                    {availableDepartments.map(dept => {
+                      const isSelected = selectedDeptFilter.toLowerCase().trim() === dept.toLowerCase().trim();
+                      const count = dept === 'Todos'
+                        ? productsList.length
+                        : productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim()).length;
+                      return (
                         <button
                           key={dept}
                           onClick={() => setSelectedDeptFilter(dept)}
-                          className={`px-2 py-0.5 rounded-md font-black text-[8px] tracking-tight whitespace-nowrap transition-all uppercase ${selectedDeptFilter === dept ? 'bg-red-600 text-white shadow-sm' : 'bg-white text-gray-400 hover:bg-gray-100 border border-gray-100'}`}
-                        >
-                          {dept}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  
-                  <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 custom-scrollbar">
-                    <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1 pb-4">
-                      {(ventasDisplayMode === 'search' ? filteredProducts : quickProducts).map(product => (
-                        <motion.div 
-                          layout
-                          key={product.id}
-                          onClick={() => {
-                            addToCart(product);
-                            setSearchTerm('');
-                          }}
-                          className={`bg-white rounded-lg shadow-sm border transition-all group overflow-hidden cursor-pointer flex flex-col ${
-                            ventasDisplayMode === 'search' && selectedIndex === filteredProducts.indexOf(product)
-                            ? 'border-yellow-400 shadow-lg ring-2 ring-yellow-100 scale-[1.01]'
-                            : 'border-gray-100 hover:border-yellow-400 hover:shadow-md'
+                          className={`px-3.5 py-2 rounded-xl font-black text-[11px] tracking-tight whitespace-nowrap transition-all uppercase flex items-center gap-2 shrink-0 ${
+                            isSelected 
+                              ? 'bg-red-600 text-white shadow-md shadow-red-200 border-2 border-red-600 scale-[1.02]' 
+                              : 'bg-white text-gray-700 hover:bg-yellow-50 hover:text-red-700 border-2 border-gray-100 hover:border-yellow-300'
                           }`}
                         >
-                          <div className="aspect-[4/3] bg-gray-50 relative overflow-hidden">
-                            {product.image ? (
-                              <img src={product.image} alt={product.name} className="w-full h-full object-cover transition-transform group-hover:scale-110" referrerPolicy="no-referrer" />
-                            ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center text-gray-200">
-                                <ImageIcon size={32} strokeWidth={1} />
-                              </div>
-                            )}
-                            <div className="absolute top-2 right-2 flex flex-col gap-1">
-                              {product.stock <= product.minStock && product.useInventory && (
-                                <div className="bg-red-500 text-white p-2 rounded-xl shadow-lg">
-                                  <AlertTriangle size={14} />
+                          <span>{dept}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
+                            isSelected ? 'bg-white text-red-600' : 'bg-gray-100 text-gray-500'
+                          }`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  
+                  <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 custom-scrollbar">
+                    {(() => {
+                      const renderPosCard = (product: any, idx?: number) => {
+                        const deptName = getProductDepartment(product);
+                        const isSelectedInSearch = ventasDisplayMode === 'search' && selectedIndex === idx;
+                        return (
+                          <motion.div 
+                            layout
+                            key={product.id}
+                            onClick={() => {
+                              addToCart(product);
+                              setSearchTerm('');
+                            }}
+                            className={`bg-white rounded-xl shadow-xs border transition-all group overflow-hidden cursor-pointer flex flex-col hover:border-yellow-400 hover:shadow-md ${
+                              isSelectedInSearch
+                              ? 'border-yellow-400 shadow-lg ring-2 ring-yellow-200 scale-[1.01]'
+                              : 'border-gray-200/90'
+                            }`}
+                          >
+                            <div className="aspect-[4/3] bg-gray-50 relative overflow-hidden">
+                              {product.image ? (
+                                <img src={product.image} alt={product.name} className="w-full h-full object-cover transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
+                              ) : (
+                                <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 bg-gray-50">
+                                  <ImageIcon size={28} strokeWidth={1.5} />
                                 </div>
                               )}
-                            </div>
-                            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-4 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <span className="text-white text-[10px] font-black uppercase tracking-widest">Añadir al Carrito</span>
-                            </div>
-                            <div className="absolute inset-0 bg-yellow-400/0 group-hover:bg-yellow-400/10 transition-colors" />
-                          </div>
-                          <div className="p-1 sm:p-2 flex flex-col flex-1 justify-between bg-white">
-                            <h4 className="font-black text-gray-800 text-[9px] sm:text-[10px] leading-tight truncate uppercase tracking-tight mb-0.5">{product.name}</h4>
-                            <div className="flex justify-between items-end gap-1">
-                              <span className="text-base sm:text-lg font-black text-green-600">${product.price.toFixed(2)}</span>
-                              <div className="text-right">
-                                <p className={`text-[8px] sm:text-[9px] font-black uppercase leading-none ${product.stock > product.minStock ? 'text-gray-400' : 'text-red-500'}`}>
-                                  {product.stock} {product.unit}
-                                </p>
+                              
+                              {/* Etiqueta de Departamento Asignado */}
+                              <div className="absolute top-1.5 left-1.5 max-w-[80%]">
+                                <span className="bg-yellow-400 text-red-800 text-[8px] sm:text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight truncate block">
+                                  {deptName}
+                                </span>
+                              </div>
+
+                              {/* Alerta de Stock Bajo */}
+                              <div className="absolute top-1.5 right-1.5 flex flex-col gap-1">
+                                {product.stock <= product.minStock && product.useInventory && (
+                                  <div className="bg-red-500 text-white p-1 rounded shadow-md" title="Stock Bajo">
+                                    <AlertTriangle size={12} />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent p-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                <span className="text-white text-[9px] font-black uppercase tracking-widest flex items-center gap-1">
+                                  <Plus size={12} /> Agregar
+                                </span>
                               </div>
                             </div>
-                          </div>
-                        </motion.div>
-                      ))}
 
-                      {ventasDisplayMode === 'search' && searchTerm.trim() && filteredProducts.length === 0 && (
-                        <div className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400 opacity-50">
-                          <Search size={64} className="mb-4" />
-                          <p className="font-bold text-lg">No se encontraron productos</p>
+                            <div className="p-1.5 sm:p-2 flex flex-col flex-1 justify-between bg-white">
+                              <div>
+                                <h4 className="font-black text-gray-800 text-[10px] sm:text-[11px] leading-tight truncate uppercase tracking-tight" title={product.name || product.description}>
+                                  {product.name || product.description}
+                                </h4>
+                                {product.barcode && (
+                                  <p className="text-[8px] text-gray-400 font-mono truncate">{product.barcode}</p>
+                                )}
+                              </div>
+                              <div className="flex justify-between items-end gap-1 mt-1 pt-1 border-t border-gray-100">
+                                <span className="text-sm sm:text-base font-black text-green-600">${(Number(product.price) || 0).toFixed(2)}</span>
+                                <div className="text-right">
+                                  <p className={`text-[8px] sm:text-[9px] font-black uppercase leading-none ${product.stock > product.minStock ? 'text-gray-400' : 'text-red-500'}`}>
+                                    {product.stock} {product.unit || 'und'}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          </motion.div>
+                        );
+                      };
+
+                      // Si el usuario escribió un término de búsqueda:
+                      if (searchTerm.trim()) {
+                        if (filteredProducts.length === 0) {
+                          return (
+                            <div className="py-20 flex flex-col items-center justify-center text-gray-400 opacity-60">
+                              <Search size={54} className="mb-3 text-yellow-500" />
+                              <p className="font-black text-base uppercase">No se encontraron productos para "{searchTerm}"</p>
+                              {selectedDeptFilter !== 'Todos' && (
+                                <button 
+                                  onClick={() => setSelectedDeptFilter('Todos')}
+                                  className="mt-3 text-xs font-black text-red-600 bg-red-50 px-3 py-1.5 rounded-xl uppercase tracking-wider hover:bg-red-100 transition-colors"
+                                >
+                                  Buscar en todos los departamentos
+                                </button>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 pb-4">
+                            {filteredProducts.map((p, idx) => renderPosCard(p, idx))}
+                          </div>
+                        );
+                      }
+
+                      // Si se seleccionó un departamento específico (distinto a "Todos"):
+                      if (selectedDeptFilter !== 'Todos') {
+                        const deptProducts = productsList.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
+                        if (deptProducts.length === 0) {
+                          return (
+                            <div className="py-16 flex flex-col items-center justify-center text-gray-400 opacity-60">
+                              <LayoutGrid size={54} className="mb-3 text-yellow-500" />
+                              <p className="font-black text-base uppercase">No hay productos en el departamento "{selectedDeptFilter}"</p>
+                              <button 
+                                onClick={() => setSelectedDeptFilter('Todos')}
+                                className="mt-3 text-xs font-black text-red-600 bg-red-50 px-4 py-2 rounded-xl uppercase tracking-wider hover:bg-red-100 transition-colors"
+                              >
+                                Ver Todos los Departamentos
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="space-y-3 pb-4">
+                            <div className="flex items-center justify-between bg-yellow-50 border border-yellow-200 px-3 py-2 rounded-xl">
+                              <div className="flex items-center gap-2">
+                                <span className="bg-yellow-400 text-red-800 text-[10px] font-black px-2 py-0.5 rounded-lg uppercase">Departamento</span>
+                                <h4 className="font-black text-gray-800 text-sm uppercase">{selectedDeptFilter}</h4>
+                                <span className="bg-white text-red-600 text-[10px] font-black px-2 py-0.5 rounded-full border border-yellow-200">
+                                  {deptProducts.length} {deptProducts.length === 1 ? 'producto' : 'productos'}
+                                </span>
+                              </div>
+                              <button
+                                onClick={() => setSelectedDeptFilter('Todos')}
+                                className="text-[10px] font-black text-red-600 hover:text-red-700 bg-white border border-red-200 px-2.5 py-1 rounded-lg uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1 hover:bg-red-50"
+                              >
+                                <ArrowLeft size={12} />
+                                <span>Ver todos los deptos</span>
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5">
+                              {deptProducts.map((p) => renderPosCard(p))}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // Si está en 'Todos': agrupar y mostrar los productos DENTRO de sus departamentos asignados
+                      const activeDepts = availableDepartments.filter(d => d !== 'Todos');
+                      const hasAnyProducts = productsList.length > 0;
+
+                      if (!hasAnyProducts) {
+                        return (
+                          <div className="py-20 flex flex-col items-center justify-center text-gray-400 opacity-60">
+                            <LayoutGrid size={54} className="mb-3 text-yellow-500" />
+                            <p className="font-black text-base uppercase">No hay productos registrados en el sistema</p>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="space-y-6 pb-6">
+                          {activeDepts.map(dept => {
+                            const deptProducts = productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim());
+                            if (deptProducts.length === 0) return null;
+                            return (
+                              <div key={dept} className="space-y-2">
+                                <div className="flex items-center justify-between bg-white border border-yellow-200 px-3 py-2 rounded-xl shadow-xs">
+                                  <div className="flex items-center gap-2">
+                                    <div className="bg-yellow-400 text-red-800 p-1 rounded-lg">
+                                      <LayoutGrid size={14} />
+                                    </div>
+                                    <h4 className="font-black text-gray-800 text-xs uppercase tracking-wider">{dept}</h4>
+                                    <span className="bg-red-50 text-red-700 text-[10px] font-black px-2 py-0.5 rounded-full border border-red-100">
+                                      {deptProducts.length} {deptProducts.length === 1 ? 'producto' : 'productos'}
+                                    </span>
+                                  </div>
+                                  <button 
+                                    onClick={() => setSelectedDeptFilter(dept)}
+                                    className="text-[10px] font-black text-red-600 hover:text-red-700 uppercase tracking-wider flex items-center gap-1 hover:underline cursor-pointer"
+                                  >
+                                    Filtrar solo {dept} →
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5">
+                                  {deptProducts.map(p => renderPosCard(p))}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      )}
-                      {ventasDisplayMode === 'search' && !searchTerm.trim() && (
-                        <div className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400 opacity-50">
-                          <Search size={64} className="mb-4" />
-                          <p className="font-bold text-lg text-center leading-tight">Escanee un código o escriba<br/>para buscar productos</p>
-                        </div>
-                      )}
-                      {ventasDisplayMode === 'quick' && quickProducts.length === 0 && (
-                        <div className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400 opacity-50">
-                          <LayoutGrid size={64} className="mb-4" />
-                          <p className="font-bold text-lg">No hay productos registrados en este departamento</p>
-                        </div>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -5538,6 +6264,14 @@ export default function App() {
               {/* Header */}
               <div className="bg-gradient-to-r from-blue-600 to-blue-800 p-8 flex flex-col md:flex-row items-center justify-between gap-6 text-white">
                 <div className="flex items-center gap-4">
+                  <button
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-white/20 hover:bg-white/30 text-white p-3 sm:px-4 sm:py-2.5 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border border-white/30 hover:scale-105 active:scale-95 transition-all shadow-md shrink-0 cursor-pointer"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={20} />
+                    <span className="hidden sm:inline">Volver a Ventas</span>
+                  </button>
                   <div className="bg-white/20 p-4 rounded-3xl backdrop-blur-md">
                     <History size={40} />
                   </div>
@@ -5831,6 +6565,14 @@ export default function App() {
             >
               <div className="bg-gradient-to-r from-orange-500 to-red-600 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 text-white">
                 <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-white/20 hover:bg-white/30 text-white p-2.5 sm:px-3.5 sm:py-2 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border border-white/30 hover:scale-105 active:scale-95 transition-all shadow-md shrink-0 cursor-pointer"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={18} />
+                    <span className="hidden sm:inline">Volver a Ventas</span>
+                  </button>
                   <div className="bg-white/20 p-3 rounded-2xl">
                     <FileText size={32} />
                   </div>
@@ -5961,9 +6703,44 @@ export default function App() {
               className="w-full bg-white rounded-3xl shadow-2xl overflow-hidden border-4 border-yellow-400"
             >
               {/* Header Naranja/Amarillo */}
-              <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-4 flex items-center gap-2 text-white font-black">
-                <Tag size={24} />
-                <span className="text-xl uppercase tracking-tighter">PRODUCTOS</span>
+              <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-4 flex items-center justify-between gap-3 text-white font-black">
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => {
+                      if (productMode !== 'nuevo' || isSearchingToModify || isSearchingToDelete) {
+                        setProductMode('nuevo');
+                        setIsSearchingToModify(false);
+                        setIsSearchingToDelete(false);
+                        setEditingProductId(null);
+                      } else {
+                        setCurrentView('ventas');
+                      }
+                    }}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>{productMode !== 'nuevo' || isSearchingToModify || isSearchingToDelete ? 'Volver a Registro' : 'Volver a Ventas'}</span>
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <Tag size={24} />
+                    <span className="text-xl uppercase tracking-tighter">PRODUCTOS</span>
+                  </div>
+                </div>
+
+                {productMode !== 'nuevo' && (
+                  <button
+                    onClick={() => {
+                      setProductMode('nuevo');
+                      setIsSearchingToModify(false);
+                      setIsSearchingToDelete(false);
+                      setEditingProductId(null);
+                    }}
+                    className="bg-white text-orange-600 hover:bg-yellow-50 px-3 py-1 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1 shadow-sm transition-all cursor-pointer"
+                  >
+                    <ArrowLeft size={14} /> Modo Registro
+                  </button>
+                )}
               </div>
 
               {/* Alertas de Stock Bajo (Nueva Sección Solicitada) */}
@@ -6324,8 +7101,8 @@ export default function App() {
                   ) : null}
                 </AnimatePresence>
 
-                <div className="mb-8">
-                  <h3 className="text-2xl font-black text-yellow-600 uppercase mb-4 flex items-center gap-2">
+                <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+                  <h3 className="text-2xl font-black text-yellow-600 uppercase flex items-center gap-2">
                     <div className="w-8 h-8 bg-yellow-100 rounded flex items-center justify-center">
                       {productMode === 'nuevo' ? <FilePlus size={20} className="text-yellow-600" /> : 
                        productMode === 'modificar' ? <Pencil size={20} className="text-yellow-600" /> :
@@ -6335,6 +7112,21 @@ export default function App() {
                      productMode === 'modificar' ? 'MODIFICAR PRODUCTO' : 
                      'ADMINISTRAR DEPARTAMENTOS'}
                   </h3>
+
+                  {productMode !== 'nuevo' && (
+                    <button
+                      onClick={() => {
+                        setProductMode('nuevo');
+                        setIsSearchingToModify(false);
+                        setIsSearchingToDelete(false);
+                        setEditingProductId(null);
+                      }}
+                      className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer shadow-sm"
+                    >
+                      <ArrowLeft size={16} /> Volver a Registro de Producto
+                    </button>
+                  )}
+                </div>
 
                   {productMode === 'departamentos' ? (
                     <div className="space-y-8">
@@ -6770,7 +7562,6 @@ export default function App() {
               </div>
             </div>
           </div>
-        </div>
       </motion.div>
           ) : currentView === 'promociones' ? (
             <motion.div
@@ -6783,12 +7574,21 @@ export default function App() {
               {/* Header */}
               <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-6 flex items-center justify-between text-white">
                 <div className="flex items-center gap-3">
+                  <button 
+                    onClick={() => setCurrentView('productos')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver a Productos"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Productos</span>
+                  </button>
                   <Star size={32} />
                   <h2 className="text-3xl font-black uppercase italic tracking-tighter">Promociones</h2>
                 </div>
                 <button 
                   onClick={() => setCurrentView('productos')}
-                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors"
+                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors cursor-pointer"
+                  title="Cerrar"
                 >
                   <X size={24} />
                 </button>
@@ -6989,12 +7789,21 @@ export default function App() {
             >
               <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 flex items-center justify-between text-white">
                 <div className="flex items-center gap-3">
+                  <button 
+                    onClick={() => setCurrentView('productos')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver a Productos"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Productos</span>
+                  </button>
                   <FileUp size={32} />
                   <h2 className="text-3xl font-black uppercase italic tracking-tighter">Importar Productos</h2>
                 </div>
                 <button 
                   onClick={() => setCurrentView('productos')}
-                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors"
+                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors cursor-pointer"
+                  title="Cerrar"
                 >
                   <X size={24} />
                 </button>
@@ -7111,12 +7920,21 @@ export default function App() {
               {/* Header */}
               <div className="bg-gradient-to-r from-red-600 to-red-800 p-6 flex items-center justify-between text-white">
                 <div className="flex items-center gap-3">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Ventas</span>
+                  </button>
                   <Users size={32} />
                   <h2 className="text-3xl font-black uppercase italic tracking-tighter">Gestión de Clientes</h2>
                 </div>
                 <button 
                   onClick={() => setCurrentView('ventas')}
-                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors"
+                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors cursor-pointer"
+                  title="Cerrar"
                 >
                   <X size={24} />
                 </button>
@@ -7391,12 +8209,21 @@ export default function App() {
               {/* Header */}
               <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-6 flex items-center justify-between text-white">
                 <div className="flex items-center gap-3">
+                  <button 
+                    onClick={() => setCurrentView('productos')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver a Productos"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Productos</span>
+                  </button>
                   <BarChart3 size={32} />
                   <h2 className="text-3xl font-black uppercase italic tracking-tighter">Ventas por Periodo</h2>
                 </div>
                 <button 
                   onClick={() => setCurrentView('productos')}
-                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors"
+                  className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors cursor-pointer"
+                  title="Cerrar"
                 >
                   <X size={24} />
                 </button>
@@ -7776,6 +8603,14 @@ export default function App() {
               {/* Header */}
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 sm:gap-6 mb-6 sm:mb-8 bg-gray-50 p-4 sm:p-6 rounded-[1.5rem] sm:rounded-[2rem] border-2 border-gray-100">
                 <div className="flex items-center gap-3 sm:gap-4">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-yellow-400 hover:bg-yellow-300 text-red-800 p-2.5 sm:px-4 sm:py-3 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border-2 border-red-800 shadow-md hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={18} />
+                    <span className="hidden sm:inline">Volver a Ventas</span>
+                  </button>
                   <div className="bg-yellow-400 p-3 sm:p-4 rounded-2xl text-white shadow-lg shrink-0">
                     <Calculator className="w-6 h-6 sm:w-8 sm:h-8" />
                   </div>
@@ -7795,10 +8630,25 @@ export default function App() {
                       className="w-full bg-transparent font-black text-sm sm:text-base text-gray-700 outline-none"
                     />
                   </div>
-                  <div className="flex gap-2 w-full sm:w-auto">
+                  <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                    <button 
+                      onClick={handleExportCortePDF}
+                      title="Exportar Corte de Caja a formato PDF"
+                      className="flex-1 sm:flex-none bg-red-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-red-700 transition-all shadow-[0_4px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
+                    >
+                      <FileText size={18} /> <span className="hidden xs:inline">PDF</span>
+                    </button>
+                    <button 
+                      onClick={handleExportCorteExcel}
+                      title="Exportar Corte de Caja a archivo de Microsoft Excel (.xlsx)"
+                      className="flex-1 sm:flex-none bg-emerald-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-emerald-700 transition-all shadow-[0_4px_0_0_rgba(5,150,105,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
+                    >
+                      <FileSpreadsheet size={18} /> <span className="hidden xs:inline">EXCEL</span>
+                    </button>
                     <button 
                       onClick={handlePrintCorteDeCaja}
-                      className="flex-1 sm:flex-none bg-blue-600 text-white px-4 sm:px-6 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-700 transition-all shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base"
+                      title="Imprimir Corte de Caja en ticketera o impresora estándar"
+                      className="flex-1 sm:flex-none bg-blue-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-700 transition-all shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
                     >
                       <Printer size={18} /> <span className="hidden xs:inline">IMPRIMIR</span>
                     </button>
@@ -7812,13 +8662,14 @@ export default function App() {
                           }
                         });
                       }}
-                      className="flex-1 sm:flex-none bg-purple-600 text-white px-4 sm:px-6 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-purple-700 transition-all shadow-[0_4px_0_0_rgba(126,34,206,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base"
+                      className="flex-1 sm:flex-none bg-purple-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-purple-700 transition-all shadow-[0_4px_0_0_rgba(126,34,206,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
                     >
                       <Save size={18} /> <span className="hidden xs:inline">FINALIZAR</span>
                     </button>
                     <button 
                       onClick={() => setCurrentView('ventas')}
-                      className="bg-gray-200 text-gray-600 p-3 sm:p-4 rounded-xl hover:bg-gray-300 transition-colors"
+                      className="bg-gray-200 text-gray-600 p-3 sm:p-4 rounded-xl hover:bg-gray-300 transition-colors cursor-pointer"
+                      title="Cerrar y volver a ventas"
                     >
                       <X size={20} />
                     </button>
@@ -8227,9 +9078,19 @@ export default function App() {
               className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 overflow-hidden min-h-[500px] sm:min-h-[700px] flex flex-col"
             >
               <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-8 text-white flex justify-between items-center">
-                <div>
-                  <h2 className="text-4xl font-black uppercase italic tracking-tighter">Gestión de Financiamientos</h2>
-                  <p className="font-bold opacity-80">Seguimiento de cuotas y pagos pendientes</p>
+                <div className="flex items-center gap-4">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Ventas</span>
+                  </button>
+                  <div>
+                    <h2 className="text-4xl font-black uppercase italic tracking-tighter">Gestión de Financiamientos</h2>
+                    <p className="font-bold opacity-80">Seguimiento de cuotas y pagos pendientes</p>
+                  </div>
                 </div>
                 <div className="flex gap-4">
                   <div className="bg-white/20 p-4 rounded-2xl backdrop-blur-sm border border-white/30 text-center min-w-[150px]">
@@ -8238,7 +9099,8 @@ export default function App() {
                   </div>
                   <button 
                     onClick={() => setCurrentView('ventas')}
-                    className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors self-start"
+                    className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors self-start cursor-pointer"
+                    title="Cerrar"
                   >
                     <X size={24} />
                   </button>
@@ -8445,9 +9307,9 @@ export default function App() {
                   <div className="flex-1 flex flex-col min-h-0">
                     <button 
                       onClick={() => setSelectedFinancingId(null)}
-                      className="flex items-center gap-2 text-yellow-600 font-black text-sm uppercase tracking-widest mb-6 hover:translate-x-[-4px] transition-transform self-start"
+                      className="flex items-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2 rounded-xl font-black text-xs uppercase tracking-wider mb-6 hover:translate-x-[-4px] transition-transform self-start shadow-md cursor-pointer"
                     >
-                      <X size={18} /> Volver a la lista
+                      <ArrowLeft size={16} /> Volver a la lista de financiamientos
                     </button>
 
                     {(() => {
@@ -8665,14 +9527,24 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.95 }}
               className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-red-500 overflow-hidden min-h-[500px] sm:min-h-[700px] flex flex-col"
             >
-              <div className="bg-gradient-to-r from-red-600 to-red-800 p-8 text-white flex justify-between items-center">
-                <div>
-                  <h2 className="text-4xl font-black uppercase italic tracking-tighter flex items-center gap-4">
-                    <ArrowUpCircle size={40} /> Salidas de Dinero
-                  </h2>
-                  <p className="font-bold opacity-80 uppercase tracking-widest text-sm">Registro de gastos y pagos externos</p>
+              <div className="bg-gradient-to-r from-red-600 to-red-800 p-8 text-white flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div className="flex items-center gap-4">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm shrink-0"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Ventas</span>
+                  </button>
+                  <div>
+                    <h2 className="text-3xl sm:text-4xl font-black uppercase italic tracking-tighter flex items-center gap-3">
+                      <ArrowUpCircle size={36} /> Salidas de Dinero
+                    </h2>
+                    <p className="font-bold opacity-80 uppercase tracking-widest text-xs sm:text-sm">Registro de gastos y pagos externos</p>
+                  </div>
                 </div>
-                <div className="bg-white/20 p-4 rounded-3xl backdrop-blur-sm border border-white/30 text-right">
+                <div className="bg-white/20 p-4 rounded-3xl backdrop-blur-sm border border-white/30 text-right shrink-0">
                   <p className="text-[10px] font-black uppercase mb-1">Total Salidas Hoy</p>
                   <p className="text-3xl font-black">
                     ${cashOutsList
@@ -8826,6 +9698,14 @@ export default function App() {
               {/* Header Técnico */}
               <div className="bg-red-700 p-6 flex flex-col md:flex-row justify-between items-center gap-4 text-white">
                 <div className="flex items-center gap-4">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-red-800 hover:bg-red-900 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-red-500 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm shrink-0"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Volver a Ventas</span>
+                  </button>
                   <div className="bg-yellow-400 p-3 rounded-2xl shadow-lg rotate-3 text-red-700">
                     <ClipboardList size={32} />
                   </div>
@@ -8975,15 +9855,25 @@ export default function App() {
             >
               {/* Selector de Sub-pestañas: Acceso VS Personal */}
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8 pb-6 border-b-2 border-gray-100">
-                <div>
-                  <h2 className="text-4xl font-black text-red-700 uppercase italic tracking-tighter">
-                    {userSubTab === 'usuarios' ? 'Gestión de Accesos' : 'Personal de Trabajo'}
-                  </h2>
-                  <p className="text-gray-400 font-bold uppercase tracking-widest text-[10px] mt-1 italic">
-                    {userSubTab === 'usuarios' 
-                      ? 'Control de acceso y permisos granulares para el personal del sistema' 
-                      : 'Registro de información, áreas y fotos de todo tu personal de trabajo'}
-                  </p>
+                <div className="flex items-center gap-4">
+                  <button 
+                    onClick={() => setCurrentView('ventas')}
+                    className="bg-yellow-400 hover:bg-yellow-300 text-red-800 p-2.5 sm:px-4 sm:py-2.5 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border-2 border-red-800 shadow-md hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
+                    title="Volver a Ventas"
+                  >
+                    <ArrowLeft size={18} />
+                    <span className="hidden sm:inline">Volver a Ventas</span>
+                  </button>
+                  <div>
+                    <h2 className="text-3xl sm:text-4xl font-black text-red-700 uppercase italic tracking-tighter">
+                      {userSubTab === 'usuarios' ? 'Gestión de Accesos' : 'Personal de Trabajo'}
+                    </h2>
+                    <p className="text-gray-400 font-bold uppercase tracking-widest text-[10px] mt-1 italic">
+                      {userSubTab === 'usuarios' 
+                        ? 'Control de acceso y permisos granulares para el personal del sistema' 
+                        : 'Registro de información, áreas y fotos de todo tu personal de trabajo'}
+                    </p>
+                  </div>
                 </div>
                 
                 {/* Botones de Cambio de Pestaña */}
@@ -9404,8 +10294,19 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 p-20 flex flex-col items-center justify-center text-center min-h-[600px]"
+              className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 p-8 sm:p-14 flex flex-col items-center justify-center text-center min-h-[600px] relative"
             >
+              <div className="w-full flex justify-start mb-6">
+                <button
+                  onClick={() => setCurrentView('ventas')}
+                  className="bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider shadow-md transition-all hover:scale-105 active:scale-95 flex items-center gap-2 border-2 border-red-800 cursor-pointer"
+                  title="Volver a Ventas"
+                >
+                  <ArrowLeft size={18} />
+                  <span>Volver a Ventas</span>
+                </button>
+              </div>
+
               <div className="bg-yellow-100 p-10 rounded-full mb-8 text-yellow-600">
                 {currentView === 'clientes' && <Users size={120} />}
                 {currentView === 'config' && <Settings size={120} />}
@@ -9500,7 +10401,7 @@ export default function App() {
                                 Conecte su cuenta para sincronizar sus datos de forma segura.
                             </p>
                             <button 
-                                onClick={() => { setShowLogin(true); setShowEmailForm(true); }}
+                                onClick={() => setShowCloudModal(true)}
                                 className="w-full bg-blue-600 text-white py-3 rounded-xl font-black shadow-lg shadow-blue-200 active:translate-y-1 transition-all"
                             >
                                 ACTIVAR SINCRONIZACIÓN
@@ -9615,16 +10516,50 @@ export default function App() {
                           />
                         </div>
                         <div>
-                           <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Cargar Logo (JPG/PNG)</label>
+                           <div className="flex items-center justify-between mb-1">
+                             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">Logo (JPG/PNG)</label>
+                             {ticketConfig.logo && (
+                               <button 
+                                 type="button"
+                                 onClick={(e) => {
+                                   e.stopPropagation();
+                                   setTicketConfig(prev => ({ ...prev, logo: '' }));
+                                   const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
+                                   if (input) input.value = '';
+                                   showMessage('Logo de factura eliminado correctamente', 'info');
+                                 }}
+                                 title="Eliminar logo actual"
+                                 className="text-[9px] font-black text-red-500 hover:text-red-700 flex items-center gap-1 uppercase tracking-wider bg-red-50 hover:bg-red-100 px-2 py-0.5 rounded-lg border border-red-200 transition-all cursor-pointer"
+                               >
+                                 <Trash2 size={11} /> Eliminar
+                               </button>
+                             )}
+                           </div>
                            <div 
                              onClick={() => document.getElementById('ticket-logo-input')?.click()}
-                             className="w-full bg-gray-50 border-2 border-dashed border-gray-300 rounded-xl p-2 flex flex-col items-center justify-center cursor-pointer hover:border-blue-400 hover:bg-blue-50 transition-all"
+                             className="w-full bg-gray-50 border-2 border-dashed border-gray-300 rounded-xl p-2 flex flex-col items-center justify-center cursor-pointer hover:border-blue-400 hover:bg-blue-50 transition-all relative"
                            >
                               {ticketConfig.logo ? (
-                                <div className="relative group w-full flex justify-center">
+                                <div className="relative group w-full flex items-center justify-center">
                                   <img src={ticketConfig.logo} alt="Logo Preview" className="h-10 object-contain" referrerPolicy="no-referrer" />
-                                  <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded">
-                                    <Camera size={16} className="text-white" />
+                                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-opacity rounded">
+                                    <span className="text-[9px] font-black text-white uppercase flex items-center gap-1 bg-black/60 px-2 py-1 rounded">
+                                      <Camera size={12} className="text-white" /> Cambiar
+                                    </span>
+                                    <button 
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setTicketConfig(prev => ({ ...prev, logo: '' }));
+                                        const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
+                                        if (input) input.value = '';
+                                        showMessage('Logo de factura eliminado correctamente', 'info');
+                                      }}
+                                      title="Eliminar logo"
+                                      className="bg-red-600 hover:bg-red-700 text-white p-1 rounded-md shadow transition-transform active:scale-90"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
                                   </div>
                                 </div>
                               ) : (
@@ -9645,14 +10580,46 @@ export default function App() {
                       </div>
 
                       <div>
-                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Logo URL (Alternativo)</label>
-                        <input 
-                          type="text"
-                          value={ticketConfig.logo || ''}
-                          onChange={(e) => setTicketConfig({...ticketConfig, logo: e.target.value})}
-                          placeholder="https://su-logo.png o base64"
-                          className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-xs"
-                        />
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">Logo URL (Alternativo)</label>
+                          {ticketConfig.logo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTicketConfig(prev => ({ ...prev, logo: '' }));
+                                const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
+                                if (input) input.value = '';
+                                showMessage('Logo de factura eliminado', 'info');
+                              }}
+                              className="text-[9px] font-black text-red-500 hover:underline uppercase cursor-pointer"
+                            >
+                              Limpiar URL
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input 
+                            type="text"
+                            value={ticketConfig.logo || ''}
+                            onChange={(e) => setTicketConfig({...ticketConfig, logo: e.target.value})}
+                            placeholder="https://su-logo.png o base64"
+                            className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 pr-10 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-xs"
+                          />
+                          {ticketConfig.logo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTicketConfig(prev => ({ ...prev, logo: '' }));
+                                const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
+                                if (input) input.value = '';
+                              }}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-red-500 p-1 cursor-pointer transition-colors"
+                              title="Borrar logo"
+                            >
+                              <X size={16} />
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-4">
