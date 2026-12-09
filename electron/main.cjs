@@ -1,14 +1,24 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
 const path = require('path');
 
 function createWindow() {
+  const iconPath = process.platform === 'win32'
+    ? path.join(__dirname, 'icon.ico')
+    : path.join(__dirname, 'icon.png');
+
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    icon: path.join(__dirname, '../dist/favicon.ico'),
+    width: 1366,
+    height: 850,
+    minWidth: 1024,
+    minHeight: 700,
+    title: 'Y.G Facturación',
+    icon: iconPath,
+    autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      partition: 'persist:yg-facturacion-data',
+      enableRemoteModule: false,
     }
   });
 

@@ -78,8 +78,14 @@ import {
   Bold,
   Phone,
   MapPin,
-  Briefcase
+  Briefcase,
+  Globe,
+  Languages,
+  Laptop,
+  HardDrive,
+  Copy
 } from 'lucide-react';
+import { Language, LANGUAGES, getTranslation } from './i18n';
 
 const AVAILABLE_FONTS = [
   { name: 'Standard (Sans)', value: '"Inter", sans-serif' },
@@ -190,8 +196,175 @@ async function testConnection() {
 // Mock Data (Empty by default as requested)
 const PRODUCTS: any[] = [];
 
+const normalizeProductRecord = (p: any, fallbackIdx = 0): any => {
+  if (!p || typeof p !== 'object') return null;
+  const rawId = p.id !== undefined && p.id !== null && String(p.id).trim() !== '' ? p.id : (p.barcode || `prod_${Date.now()}_${fallbackIdx}`);
+  const nameVal = (p.name || p.description || 'Producto').toString().trim();
+  const descVal = (p.description || p.name || nameVal).toString().trim();
+  const barcodeVal = (p.barcode !== undefined && p.barcode !== null ? String(p.barcode) : '').trim();
+  const sellPriceVal = Number.isFinite(Number(p.sellPrice ?? p.price)) ? Math.max(0, Number(p.sellPrice ?? p.price)) : 0;
+  const costPriceVal = Number.isFinite(Number(p.costPrice)) ? Math.max(0, Number(p.costPrice)) : 0;
+  const wholesalePriceVal = Number.isFinite(Number(p.wholesalePrice)) ? Math.max(0, Number(p.wholesalePrice)) : sellPriceVal;
+  const stockVal = Number.isFinite(Number(p.stock ?? p.currentStock)) ? Number(p.stock ?? p.currentStock) : 0;
+  const minStockVal = Number.isFinite(Number(p.minStock)) ? Number(p.minStock) : 0;
+  const deptVal = (p.department || p.category || 'Sin Departamento').toString().trim() || 'Sin Departamento';
+
+  return {
+    ...p,
+    id: rawId,
+    barcode: barcodeVal,
+    name: nameVal,
+    description: descVal,
+    sellPrice: sellPriceVal,
+    price: sellPriceVal,
+    costPrice: costPriceVal,
+    wholesalePrice: wholesalePriceVal,
+    stock: stockVal,
+    currentStock: stockVal,
+    minStock: minStockVal,
+    department: deptVal,
+    category: deptVal,
+    useInventory: p.useInventory !== undefined ? Boolean(p.useInventory) : true,
+    sellType: p.sellType || 'unit'
+  };
+};
+
+const pickBetterProductRecord = (existing: any, incoming: any): any => {
+  const mergedImage = incoming.image || existing.image || null;
+  const existingScore = (existing.image ? 2 : 0) + (Number(existing.stock || 0) > 0 ? 1 : 0);
+  const incomingScore = (incoming.image ? 2 : 0) + (Number(incoming.stock || 0) > 0 ? 1 : 0);
+  const winner = incomingScore >= existingScore ? incoming : existing;
+  return {
+    ...winner,
+    image: mergedImage
+  };
+};
+
+const deduplicateProducts = (list: any[]): any[] => {
+  if (!Array.isArray(list)) return [];
+  const byId = new Map<string, any>();
+  const byCloneSignature = new Map<string, string>();
+
+  list.forEach((raw, idx) => {
+    const normalized = normalizeProductRecord(raw, idx);
+    if (!normalized) return;
+
+    const idKey = String(normalized.id);
+    if (byId.has(idKey)) {
+      byId.set(idKey, pickBetterProductRecord(byId.get(idKey), normalized));
+      return;
+    }
+
+    const bc = (normalized.barcode || '').trim().toLowerCase();
+    const nm = (normalized.name || '').trim().toLowerCase();
+    if (bc && nm) {
+      const sig = `${bc}||${nm}`;
+      const existingId = byCloneSignature.get(sig);
+      if (existingId && byId.has(existingId)) {
+        byId.set(existingId, pickBetterProductRecord(byId.get(existingId), { ...normalized, id: byId.get(existingId).id }));
+        return;
+      }
+      byCloneSignature.set(sig, idKey);
+    }
+
+    byId.set(idKey, normalized);
+  });
+
+  return Array.from(byId.values());
+};
+
+const generateUniqueProductId = (existing: any[]): number => {
+  const usedIds = new Set(existing.map(p => String(p.id)));
+  let candidate = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+  while (usedIds.has(String(candidate))) {
+    candidate += 1;
+  }
+  return candidate;
+};
+
+const buildFirestoreProductPayload = (p: any) => {
+  const normalized = normalizeProductRecord(p);
+  const safeName = (normalized.name || 'Producto').slice(0, 200);
+  const safeDesc = (normalized.description || safeName).slice(0, 500);
+  return {
+    ...normalized,
+    name: safeName,
+    description: safeDesc,
+    sellPrice: Math.max(0, Number(normalized.sellPrice ?? normalized.price ?? 0) || 0),
+    price: Math.max(0, Number(normalized.price ?? normalized.sellPrice ?? 0) || 0)
+  };
+};
+
+const saveProductsOverflowDB = (json: string): Promise<void> => {
+  return new Promise((resolve) => {
+    try {
+      if (typeof window === 'undefined' || !window.indexedDB) return resolve();
+      const req = window.indexedDB.open('yg_pos_storage', 1);
+      req.onupgradeneeded = () => {
+        const dbInst = req.result;
+        if (!dbInst.objectStoreNames.contains('kv')) {
+          dbInst.createObjectStore('kv');
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const tx = req.result.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(json, 'yg_products');
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+};
+
+const loadProductsOverflowDB = (): Promise<any[] | null> => {
+  return new Promise((resolve) => {
+    try {
+      if (typeof window === 'undefined' || !window.indexedDB) return resolve(null);
+      const req = window.indexedDB.open('yg_pos_storage', 1);
+      req.onupgradeneeded = () => {
+        const dbInst = req.result;
+        if (!dbInst.objectStoreNames.contains('kv')) {
+          dbInst.createObjectStore('kv');
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const tx = req.result.transaction('kv', 'readonly');
+          const getReq = tx.objectStore('kv').get('yg_products');
+          getReq.onsuccess = () => {
+            try {
+              const raw = getReq.result;
+              if (typeof raw === 'string') {
+                const parsed = JSON.parse(raw);
+                resolve(Array.isArray(parsed) ? deduplicateProducts(parsed) : null);
+              } else {
+                resolve(null);
+              }
+            } catch {
+              resolve(null);
+            }
+          };
+          getReq.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
 interface CartItem {
-  id: number;
+  id: number | string;
   name: string;
   price: number;
   costPrice: number;
@@ -200,7 +373,7 @@ interface CartItem {
 }
 
 interface Product {
-  id: number;
+  id: number | string;
   name: string;
   price: number;
   costPrice: number;
@@ -347,6 +520,26 @@ interface Employee {
   photo: string | null;
   area: string;
   active: boolean;
+}
+
+interface ClosedShift {
+  id: number;
+  startTime: string;
+  endTime: string;
+  dateStr: string;
+  cashier: string;
+  initialCash: number;
+  cashSales: number;
+  cardSales: number;
+  transferSales: number;
+  dolaresSales: number;
+  expenses: number;
+  expectedCash: number;
+  countedCash: number;
+  grossSales: number;
+  totalCost: number;
+  netProfit: number;
+  transactionsCount: number;
 }
 
 const CustomerSearchSelect = ({ 
@@ -570,9 +763,15 @@ export default function App() {
           const savedProducts = localStorage.getItem('yg_products');
           if (savedProducts) {
             const parsed = JSON.parse(savedProducts);
-            setProductsList(Array.isArray(parsed) ? parsed : PRODUCTS);
+            setProductsList(Array.isArray(parsed) ? deduplicateProducts(parsed) : PRODUCTS);
           } else {
-            setProductsList(PRODUCTS);
+            loadProductsOverflowDB().then((overflow) => {
+              if (overflow && overflow.length > 0) {
+                setProductsList(overflow);
+              } else {
+                setProductsList(PRODUCTS);
+              }
+            });
           }
         } catch (e) {
           console.error("Error loading products from local storage", e);
@@ -660,8 +859,8 @@ export default function App() {
 
     // Subscribe to collections
     const unsubProducts = onSnapshot(collection(db, `businesses/${busId}/products`), (snap) => {
-      const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      if (data.length > 0) setProductsList(data as any);
+      const data = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+      if (data.length > 0) setProductsList(deduplicateProducts(data as any[]));
     }, (err) => handleFirestoreError(err, 'list', `businesses/${busId}/products`));
 
     const unsubSales = onSnapshot(collection(db, `businesses/${busId}/sales`), (snap) => {
@@ -811,19 +1010,46 @@ export default function App() {
 
   const cloudSync = {
     saveProduct: async (p: any) => {
-      if (!fbUser) return;
+      if (!fbUser || !p) return;
+      const docId = String(p.id).replace(/\//g, '_');
       try {
-        await setDoc(doc(db, `businesses/${fbUser.uid}/products`, p.id.toString()), {
-          ...p,
+        const payload = buildFirestoreProductPayload(p);
+        await setDoc(doc(db, `businesses/${fbUser.uid}/products`, docId), {
+          ...payload,
           updatedAt: serverTimestamp()
         });
-      } catch (e) {}
+      } catch (e) {
+        handleFirestoreError(e, 'write', `businesses/${fbUser.uid}/products/${docId}`);
+      }
+    },
+    syncProductsBatch: async (items: any[]) => {
+      if (!fbUser || !Array.isArray(items) || items.length === 0) return;
+      const busId = fbUser.uid;
+      try {
+        const CHUNK_SIZE = 350;
+        for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          const slice = items.slice(i, i + CHUNK_SIZE);
+          slice.forEach((item) => {
+            const docId = String(item.id).replace(/\//g, '_');
+            const payload = buildFirestoreProductPayload(item);
+            const ref = doc(db, `businesses/${busId}/products`, docId);
+            batch.set(ref, { ...payload, updatedAt: serverTimestamp() });
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        handleFirestoreError(e, 'write', `businesses/${busId}/products`);
+      }
     },
     deleteProduct: async (id: string | number) => {
       if (!fbUser) return;
+      const docId = String(id).replace(/\//g, '_');
       try {
-        await deleteDoc(doc(db, `businesses/${fbUser.uid}/products`, id.toString()));
-      } catch (e) {}
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/products`, docId));
+      } catch (e) {
+        handleFirestoreError(e, 'delete', `businesses/${fbUser.uid}/products/${docId}`);
+      }
     },
     saveSale: async (s: any) => {
       if (!fbUser) return;
@@ -924,7 +1150,7 @@ export default function App() {
     try {
       const saved = localStorage.getItem('yg_products');
       const parsed = saved ? JSON.parse(saved) : PRODUCTS;
-      return Array.isArray(parsed) ? parsed : PRODUCTS;
+      return Array.isArray(parsed) ? deduplicateProducts(parsed) : PRODUCTS;
     } catch {
       return PRODUCTS;
     }
@@ -992,8 +1218,79 @@ export default function App() {
 
   const cashOutCategories = ['Servicios (Luz/Agua)', 'Distribuidores', 'Nómina', 'Gastos Menores', 'Reparaciones', 'Otros'];
 
+  const getLocalDateString = (d: Date = new Date()) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const getStartOfLocalDayIso = (dateStr?: string) => {
+    if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
+    }
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+  };
+
+  const getEndOfLocalDayIso = (dateStr?: string) => {
+    if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return new Date(y, m - 1, d, 23, 59, 59, 999).toISOString();
+    }
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+  };
+
+  const formatShiftDateTime = (iso?: string | null) => {
+    if (!iso) return 'N/A';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return 'N/A';
+    return d.toLocaleString('es-DO', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
+  };
+
+  const formatShiftTimeOnly = (iso?: string | null) => {
+    if (!iso) return '--:--';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '--:--';
+    return d.toLocaleTimeString('es-DO', {
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
   const [currentView, setCurrentView] = useState('ventas');
-  const [corteDate, setCorteDate] = useState(new Date().toISOString().split('T')[0]);
+  const [corteDate, setCorteDate] = useState(() => getLocalDateString());
+  const [activeShiftStart, setActiveShiftStart] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('yg_shift_start');
+      if (saved && !isNaN(new Date(saved).getTime())) return saved;
+    } catch {}
+    return getStartOfLocalDayIso();
+  });
+  const [closedShifts, setClosedShifts] = useState<ClosedShift[]>(() => {
+    try {
+      const saved = localStorage.getItem('yg_closed_shifts');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [selectedShiftFilter, setSelectedShiftFilter] = useState<string>('active');
+  const [corteLiveNow, setCorteLiveNow] = useState<string>(() => new Date().toISOString());
+  const [showFinishShiftModal, setShowFinishShiftModal] = useState(false);
+  const [finishShiftCutoffTime, setFinishShiftCutoffTime] = useState<string | null>(null);
+  const [switchCashierAfterFinish, setSwitchCashierAfterFinish] = useState(true);
+  const [skipAutoLoginOnce, setSkipAutoLoginOnce] = useState(false);
   const [abonoMethod, setAbonoMethod] = useState('efectivo');
   const [initialCash, setInitialCash] = useState<number>(() => {
     try {
@@ -1080,8 +1377,55 @@ export default function App() {
   }, [initialCash]);
 
   useEffect(() => {
+    localStorage.setItem('yg_shift_start', activeShiftStart);
+  }, [activeShiftStart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yg_closed_shifts', JSON.stringify(closedShifts));
+    } catch (e) {
+      console.error('LocalStorage save error (closedShifts):', e);
+    }
+  }, [closedShifts]);
+
+  useEffect(() => {
+    if (currentView !== 'corte' || showFinishShiftModal) return;
+    setCorteLiveNow(new Date().toISOString());
+    const interval = setInterval(() => {
+      setCorteLiveNow(new Date().toISOString());
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [currentView, showFinishShiftModal, salesHistory, cashOutsList, financingsList]);
+
+  useEffect(() => {
     localStorage.setItem('yg_usd_rate', usdRate.toString());
   }, [usdRate]);
+
+  // Sistema de Idiomas / Multilenguaje
+  const [currentLanguage, setCurrentLanguage] = useState<Language>(() => {
+    try {
+      const saved = localStorage.getItem('yg_language') as Language;
+      if (saved && (saved === 'es' || saved === 'en' || saved === 'fr' || saved === 'pt')) {
+        return saved;
+      }
+      const navLang = navigator.language?.toLowerCase() || '';
+      if (navLang.startsWith('en')) return 'en';
+      if (navLang.startsWith('fr')) return 'fr';
+      if (navLang.startsWith('pt')) return 'pt';
+      return 'es';
+    } catch {
+      return 'es';
+    }
+  });
+
+  const handleSetLanguage = (lang: Language) => {
+    setCurrentLanguage(lang);
+    localStorage.setItem('yg_language', lang);
+    const langObj = LANGUAGES.find(l => l.code === lang);
+    showMessage(`Idioma: ${langObj?.nativeName || lang}`, 'info');
+  };
+
+  const t = useMemo(() => getTranslation(currentLanguage), [currentLanguage]);
 
   const [ventasDisplayMode, setVentasDisplayMode] = useState<'search' | 'quick'>('quick');
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>('Todos');
@@ -1367,6 +1711,7 @@ export default function App() {
     }
 
     if (user.pin === pin) {
+      setSkipAutoLoginOnce(false);
       setCurrentUser(user);
       setShowLogin(false);
       setSelectedUserForLogin(null);
@@ -1379,6 +1724,7 @@ export default function App() {
   };
 
   const handleSwitchUser = () => {
+    setSkipAutoLoginOnce(true);
     setSelectedUserForLogin(null);
     setLoginPin('');
     setShowLogin(true);
@@ -1389,6 +1735,7 @@ export default function App() {
       text: '¿Deseas cerrar la sesión actual?',
       onConfirm: () => {
         handleAutoBackup();
+        setSkipAutoLoginOnce(true);
         setCurrentUser(null);
         setShowLogin(true);
         setCurrentView('ventas');
@@ -1501,6 +1848,8 @@ export default function App() {
       financings: financingsList,
       cashOuts: cashOutsList,
       initialCash: initialCash,
+      activeShiftStart: activeShiftStart,
+      closedShifts: closedShifts,
       usdRate: usdRate,
       ticketConfig: ticketConfig,
       denominations: cashDenominations,
@@ -1513,7 +1862,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `backup_ygmarket_${new Date().toISOString().split('T')[0]}.json`;
+    link.download = `backup_ygmarket_${getLocalDateString()}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1521,9 +1870,9 @@ export default function App() {
     showMessage('Copia de datos exportada con éxito', 'success');
   };
 
-  // Auto-login app user after cloud sync completes
+  // Auto-login app user after cloud sync completes (skipped during manual cashier switch)
   useEffect(() => {
-    if (fbUser && showLogin) {
+    if (fbUser && showLogin && !skipAutoLoginOnce) {
       if (currentUser) {
         setShowLogin(false);
         return;
@@ -1547,7 +1896,7 @@ export default function App() {
         return () => clearTimeout(timer);
       }
     }
-  }, [fbUser, currentUser, usersList, showLogin]);
+  }, [fbUser, currentUser, usersList, showLogin, skipAutoLoginOnce]);
 
   const handleAutoBackup = async () => {
     const backupData = {
@@ -1561,6 +1910,8 @@ export default function App() {
       financings: financingsList,
       cashOuts: cashOutsList,
       initialCash: initialCash,
+      activeShiftStart: activeShiftStart,
+      closedShifts: closedShifts,
       usdRate: usdRate,
       ticketConfig: ticketConfig,
       denominations: cashDenominations,
@@ -1619,7 +1970,11 @@ export default function App() {
         setConfirmDialog({
           text: '¿Estás seguro de que deseas restaurar este respaldo? Se sobrescribirán todos los datos actuales.',
           onConfirm: () => {
-            if (data.products) setProductsList(data.products);
+            if (data.products) {
+              const deduped = deduplicateProducts(data.products);
+              setProductsList(deduped);
+              cloudSync.syncProductsBatch(deduped);
+            }
             if (data.departments) setDepartments(data.departments);
             if (data.sales) setSalesHistory(data.sales);
             if (data.promotions) setPromotionsList(data.promotions);
@@ -1627,6 +1982,8 @@ export default function App() {
             if (data.financings) setFinancingsList(data.financings);
             if (data.cashOuts) setCashOutsList(data.cashOuts);
             if (data.initialCash !== undefined) setInitialCash(data.initialCash);
+            if (data.activeShiftStart) setActiveShiftStart(data.activeShiftStart);
+            if (Array.isArray(data.closedShifts)) setClosedShifts(data.closedShifts);
             if (data.usdRate !== undefined) setUsdRate(data.usdRate);
             if (data.ticketConfig) setTicketConfig(data.ticketConfig);
             if (data.denominations) setCashDenominations(data.denominations);
@@ -1697,68 +2054,148 @@ export default function App() {
     }
   };
 
-  const dailyTransactions = useMemo(() => {
-    const day = corteDate;
-    
-    // Sales - Only count direct payments (Cash, Card, Transfer)
-    // For Financing sales, we only count the money actually received (down payments are recorded separately in financingsList)
-    const salesInDay = salesHistory.filter((s: any) => s.date.startsWith(day));
-    
-    const incomeFromSales = salesInDay.map((s: any) => ({
-      id: s.id,
-      date: s.date,
-      amount: s.paymentMethod === 'financiamiento' ? 0 : s.total,
-      totalSale: s.total, // Keep original total for reference
-      method: s.paymentMethod,
-      type: 'Venta' as const,
-      customer: customersList.find(c => c.id === s.customerId)?.name || 'Venta Mostrador',
-      note: s.items.length + ' artículos',
-      transferInfo: s.transferInfo,
-      cardInfo: s.cardInfo
-    })).filter(tx => tx.method !== 'financiamiento' || tx.amount > 0);
-    
-    // Financing Payments (including downpayments)
+  const calculateSaleProfitBreakdown = (sale: any) => {
+    if (!sale || sale.status === 'cancelada' || sale.status === 'devuelta') {
+      return { grossSales: 0, totalCost: 0, discount: 0, netProfit: 0 };
+    }
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    let itemsRevenue = 0;
+    let itemsCost = 0;
+
+    items.forEach((item: any) => {
+      const qty = Number(item.quantity || 0);
+      const sellPrice = Number(item.price || 0);
+      let unitCost = Number(item.costPrice || 0);
+      if (unitCost <= 0 && item.id !== undefined) {
+        const matched = productsList.find(
+          (p) => String(p.id) === String(item.id) || (item.barcode && p.barcode && String(p.barcode) === String(item.barcode))
+        );
+        if (matched) {
+          unitCost = Number(matched.costPrice || 0);
+        }
+      }
+      itemsRevenue += sellPrice * qty;
+      itemsCost += unitCost * qty;
+    });
+
+    const discount = Number(sale.discount || 0);
+    const grossSales = Number(sale.subtotal ?? Math.max(0, itemsRevenue - discount));
+    const netProfit = (itemsRevenue - itemsCost) - discount;
+
+    return {
+      grossSales,
+      totalCost: itemsCost,
+      discount,
+      netProfit
+    };
+  };
+
+  const activeCorteRange = useMemo(() => {
+    const todayStr = getLocalDateString();
+    const currentCashier = currentUser?.name || currentUser?.username || 'Cajero';
+
+    if (selectedShiftFilter === 'active' && corteDate === todayStr) {
+      const endIso = (showFinishShiftModal && finishShiftCutoffTime) ? finishShiftCutoffTime : corteLiveNow;
+      return {
+        mode: 'active' as const,
+        startIso: activeShiftStart,
+        endIso,
+        cashier: currentCashier,
+        label: 'Turno Activo',
+        baseCash: initialCash
+      };
+    }
+
+    if (selectedShiftFilter !== 'all_day' && selectedShiftFilter !== 'active') {
+      const foundClosed = closedShifts.find((sh) => String(sh.id) === String(selectedShiftFilter));
+      if (foundClosed) {
+        return {
+          mode: 'closed' as const,
+          startIso: foundClosed.startTime,
+          endIso: foundClosed.endTime,
+          cashier: foundClosed.cashier,
+          label: 'Turno Cerrado',
+          baseCash: foundClosed.initialCash
+        };
+      }
+    }
+
+    return {
+      mode: 'all_day' as const,
+      startIso: getStartOfLocalDayIso(corteDate),
+      endIso: getEndOfLocalDayIso(corteDate),
+      cashier: corteDate === todayStr ? currentCashier : 'Todos los turnos',
+      label: 'Día Completo',
+      baseCash: initialCash
+    };
+  }, [selectedShiftFilter, corteDate, activeShiftStart, showFinishShiftModal, finishShiftCutoffTime, corteLiveNow, closedShifts, currentUser, initialCash]);
+
+  const computeCorteReportData = (startIso: string, endIso: string, cashierName: string, label: string, baseCashAmount: number) => {
+    const startMs = new Date(startIso).getTime();
+    const endMs = new Date(endIso).getTime();
+    const isInRange = (isoStr?: string) => {
+      if (!isoStr) return false;
+      const t = new Date(isoStr).getTime();
+      return !isNaN(t) && t >= startMs && t <= endMs;
+    };
+
+    const validSalesInRange = salesHistory.filter(
+      (s: any) => s && s.status !== 'cancelada' && s.status !== 'devuelta' && isInRange(s.date)
+    );
+
+    const incomeFromSales = validSalesInRange
+      .map((s: any) => ({
+        id: s.id,
+        date: s.date,
+        amount: s.paymentMethod === 'financiamiento' ? 0 : Number(s.total || 0),
+        totalSale: Number(s.total || 0),
+        method: s.paymentMethod,
+        type: 'Venta' as const,
+        customer: customersList.find(c => c.id === s.customerId)?.name || 'Venta Mostrador',
+        note: (Array.isArray(s.items) ? s.items.length : 0) + ' artículos',
+        transferInfo: s.transferInfo,
+        cardInfo: s.cardInfo,
+        isExpense: false
+      }))
+      .filter(tx => tx.method !== 'financiamiento' || tx.amount > 0);
+
     const financingPayments: any[] = [];
     financingsList.forEach(f => {
-      f.payments.forEach(p => {
-        if (p.date.startsWith(day)) {
+      (f.payments || []).forEach(p => {
+        if (isInRange(p.date)) {
           financingPayments.push({
             id: p.id,
             date: p.date,
-            amount: p.amount,
+            amount: Number(p.amount || 0),
             method: p.method || 'efectivo',
             type: 'Abono / Enganche' as const,
             customer: f.customerName,
-            note: p.note
+            note: p.note,
+            isExpense: false
           });
         }
       });
     });
 
-    // Cash Outs
-    const dayCashOuts = cashOutsList
-      .filter(co => co.date.startsWith(day))
+    const rangeCashOuts = cashOutsList
+      .filter(co => isInRange(co.date))
       .map(co => ({
         id: co.id,
         date: co.date,
-        amount: co.amount,
+        amount: Number(co.amount || 0),
         method: 'efectivo',
         type: 'Salida de Dinero' as const,
         customer: co.category,
         note: co.description,
         isExpense: true
       }));
-    
-    const unified = [
+
+    const transactions = [
       ...incomeFromSales,
       ...financingPayments,
-      ...dayCashOuts
+      ...rangeCashOuts
     ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    
-    return unified;
-  }, [corteDate, salesHistory, financingsList, customersList, cashOutsList]);
 
-  const dailySummary = useMemo(() => {
     const summary = {
       cash: 0,
       card: 0,
@@ -1767,95 +2204,114 @@ export default function App() {
       total: 0,
       expenses: 0
     };
-    
-    dailyTransactions.forEach(tx => {
+
+    transactions.forEach(tx => {
       if (tx.isExpense) {
         summary.cash -= tx.amount;
         summary.expenses += tx.amount;
         summary.total -= tx.amount;
         return;
       }
-      const method = tx.method.toLowerCase();
+      const method = (tx.method || '').toLowerCase();
       if (method === 'efectivo' || method === 'cash') summary.cash += tx.amount;
       else if (method === 'tarjeta' || method === 'card') summary.card += tx.amount;
       else if (method === 'transferencia' || method === 'transfer') summary.transfer += tx.amount;
-      else if (method === 'dolares') {
-        // En el corte, los dólares se cuentan pero el total es en DOP
-        summary.dolares += tx.amount;
-      }
+      else if (method === 'dolares') summary.dolares += tx.amount;
       summary.total += tx.amount;
     });
-    
-    return summary;
-  }, [dailyTransactions]);
 
-  const departmentSalesSummary = useMemo(() => {
-    const day = corteDate;
-    const salesInDay = salesHistory.filter((s: any) => s.date.startsWith(day));
-    
-    const breakdown: { [key: string]: { totalSales: number, totalQty: number } } = {};
-    
-    salesInDay.forEach((sale: any) => {
-      if (sale.status === 'cancelada' || sale.status === 'devuelta') return;
-      
+    const deptBreakdown: { [key: string]: { totalSales: number; totalQty: number } } = {};
+    const empBreakdown: { [key: string]: { totalSales: number; totalTurns: number; totalQty: number; items: { [itemName: string]: number } } } = {};
+
+    let shiftGrossSales = 0;
+    let shiftTotalCost = 0;
+    let shiftDiscounts = 0;
+    let shiftNetProfit = 0;
+    let shiftCollectedSales = 0;
+
+    validSalesInRange.forEach((sale: any) => {
+      const breakdown = calculateSaleProfitBreakdown(sale);
+      shiftGrossSales += breakdown.grossSales;
+      shiftTotalCost += breakdown.totalCost;
+      shiftDiscounts += breakdown.discount;
+      shiftNetProfit += breakdown.netProfit;
+      shiftCollectedSales += Number(sale.total || 0);
+
       const items = Array.isArray(sale.items) ? sale.items : [];
       items.forEach((item: any) => {
-        const itemProduct = productsList.find(p => p.id === item.id);
+        const itemProduct = productsList.find(p => String(p.id) === String(item.id));
         const dept = itemProduct?.department || itemProduct?.category || item.category || item.department || 'Sin Departamento';
-        
-        if (!breakdown[dept]) {
-          breakdown[dept] = { totalSales: 0, totalQty: 0 };
-        }
-        
+        if (!deptBreakdown[dept]) deptBreakdown[dept] = { totalSales: 0, totalQty: 0 };
         const q = Number(item.quantity || 0);
         const p = Number(item.price || 0);
-        breakdown[dept].totalSales += p * q;
-        breakdown[dept].totalQty += q;
+        deptBreakdown[dept].totalSales += p * q;
+        deptBreakdown[dept].totalQty += q;
       });
-    });
-    
-    return Object.entries(breakdown).map(([name, data]) => ({
-      name,
-      totalSales: data.totalSales,
-      totalQty: data.totalQty
-    })).sort((a, b) => b.totalSales - a.totalSales);
-  }, [corteDate, salesHistory, productsList]);
 
-  const employeeTurnosSummary = useMemo(() => {
-    const day = corteDate;
-    const salesInDay = salesHistory.filter((s: any) => s.date.startsWith(day));
-    
-    const breakdown: { [key: string]: { totalSales: number, totalTurns: number, totalQty: number, items: { [itemName: string]: number } } } = {};
-    
-    salesInDay.forEach((sale: any) => {
-      if (sale.status === 'cancelada' || sale.status === 'devuelta') return;
-      if (!sale.employeeName) return;
-      
-      const empName = sale.employeeName.trim();
-      if (!breakdown[empName]) {
-        breakdown[empName] = { totalSales: 0, totalTurns: 0, totalQty: 0, items: {} };
+      if (sale.employeeName) {
+        const empName = sale.employeeName.trim();
+        if (!empBreakdown[empName]) {
+          empBreakdown[empName] = { totalSales: 0, totalTurns: 0, totalQty: 0, items: {} };
+        }
+        empBreakdown[empName].totalTurns += 1;
+        empBreakdown[empName].totalSales += Number(sale.total || 0);
+        items.forEach((item: any) => {
+          const q = Number(item.quantity || 0);
+          empBreakdown[empName].totalQty += q;
+          empBreakdown[empName].items[item.name] = (empBreakdown[empName].items[item.name] || 0) + q;
+        });
       }
-      
-      breakdown[empName].totalTurns += 1;
-      breakdown[empName].totalSales += sale.total;
-      
-      const items = Array.isArray(sale.items) ? sale.items : [];
-      items.forEach((item: any) => {
-        const q = Number(item.quantity || 0);
-        breakdown[empName].totalQty += q;
-        
-        breakdown[empName].items[item.name] = (breakdown[empName].items[item.name] || 0) + q;
-      });
     });
-    
-    return Object.entries(breakdown).map(([name, data]) => ({
-      name,
-      totalSales: data.totalSales,
-      totalTurns: data.totalTurns,
-      totalQty: data.totalQty,
-      items: Object.entries(data.items).map(([itemName, qty]) => ({ name: itemName, qty })).sort((a, b) => b.qty - a.qty)
-    })).sort((a, b) => b.totalTurns - a.totalTurns);
-  }, [corteDate, salesHistory]);
+
+    const departmentsSummary = Object.entries(deptBreakdown)
+      .map(([name, data]) => ({ name, totalSales: data.totalSales, totalQty: data.totalQty }))
+      .sort((a, b) => b.totalSales - a.totalSales);
+
+    const employeesSummary = Object.entries(empBreakdown)
+      .map(([name, data]) => ({
+        name,
+        totalSales: data.totalSales,
+        totalTurns: data.totalTurns,
+        totalQty: data.totalQty,
+        items: Object.entries(data.items).map(([itemName, qty]) => ({ name: itemName, qty })).sort((a, b) => b.qty - a.qty)
+      }))
+      .sort((a, b) => b.totalTurns - a.totalTurns);
+
+    return {
+      startIso,
+      endIso,
+      cashier: cashierName,
+      label,
+      initialCash: baseCashAmount,
+      transactions,
+      summary,
+      departmentsSummary,
+      employeesSummary,
+      validSalesCount: validSalesInRange.length,
+      profitMetrics: {
+        grossSales: shiftGrossSales,
+        collectedSales: shiftCollectedSales,
+        totalCost: shiftTotalCost,
+        discounts: shiftDiscounts,
+        netProfit: shiftNetProfit
+      }
+    };
+  };
+
+  const activeCorteReport = useMemo(() => {
+    return computeCorteReportData(
+      activeCorteRange.startIso,
+      activeCorteRange.endIso,
+      activeCorteRange.cashier,
+      activeCorteRange.label,
+      activeCorteRange.baseCash
+    );
+  }, [activeCorteRange, salesHistory, financingsList, customersList, cashOutsList, productsList]);
+
+  const dailyTransactions = activeCorteReport.transactions;
+  const dailySummary = activeCorteReport.summary;
+  const departmentSalesSummary = activeCorteReport.departmentsSummary;
+  const employeeTurnosSummary = activeCorteReport.employeesSummary;
 
   const countedCash = useMemo(() => {
     return Object.entries(cashDenominations).reduce((acc: number, [den, count]) => {
@@ -1867,24 +2323,14 @@ export default function App() {
 
   const profitStats = useMemo(() => {
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    
-    const getProfit = (sale: any) => {
-      const itemsProfit = sale.items.reduce((acc: number, item: any) => {
-        const cost = item.costPrice || 0;
-        return acc + ((item.price - cost) * item.quantity);
-      }, 0);
-      return itemsProfit - (sale.discount || 0);
-    };
-
     const isInPeriod = (dateStr: string, days: number) => {
       const date = new Date(dateStr);
       const diff = now.getTime() - date.getTime();
-      return diff <= days * 24 * 60 * 60 * 1000;
+      return !isNaN(date.getTime()) && diff >= 0 && diff <= days * 24 * 60 * 60 * 1000;
     };
 
     const stats = {
-      diario: 0,
+      diario: activeCorteReport.profitMetrics.netProfit,
       semanal: 0,
       quincenal: 0,
       mensual: 0,
@@ -1892,36 +2338,56 @@ export default function App() {
     };
 
     salesHistory.forEach((sale: any) => {
-      const profit = getProfit(sale);
+      if (!sale || sale.status === 'cancelada' || sale.status === 'devuelta') return;
+      const { netProfit } = calculateSaleProfitBreakdown(sale);
       const saleDate = new Date(sale.date);
-      const saleDayStr = sale.date.split('T')[0];
+      if (isNaN(saleDate.getTime())) return;
 
-      if (saleDayStr === todayStr) stats.diario += profit;
-      if (isInPeriod(sale.date, 7)) stats.semanal += profit;
-      if (isInPeriod(sale.date, 15)) stats.quincenal += profit;
-      
-      // Mensual: Mismo mes y año
+      if (isInPeriod(sale.date, 7)) stats.semanal += netProfit;
+      if (isInPeriod(sale.date, 15)) stats.quincenal += netProfit;
+
       if (saleDate.getMonth() === now.getMonth() && saleDate.getFullYear() === now.getFullYear()) {
-        stats.mensual += profit;
+        stats.mensual += netProfit;
       }
-      
-      // Anual: Mismo año
+
       if (saleDate.getFullYear() === now.getFullYear()) {
-        stats.anual += profit;
+        stats.anual += netProfit;
       }
     });
 
     return stats;
-  }, [salesHistory]);
+  }, [salesHistory, productsList, activeCorteReport]);
 
   useEffect(() => {
     const defaultsToRemove = ['Granos', 'Aceites', 'Lácteos', 'Bebidas'];
     setDepartments(prev => prev.filter(d => !defaultsToRemove.includes(d)));
   }, []);
 
-  // Sync to LocalStorage
+  // Restore from IndexedDB overflow if localStorage was full on previous session
   useEffect(() => {
-    localStorage.setItem('yg_products', JSON.stringify(productsList));
+    const hasOverflow = localStorage.getItem('yg_products_overflow') === '1';
+    if (hasOverflow || productsList.length === 0) {
+      loadProductsOverflowDB().then((overflow) => {
+        if (overflow && overflow.length > 0 && overflow.length >= productsList.length) {
+          setProductsList(prev => (prev.length === 0 || hasOverflow ? deduplicateProducts(overflow) : prev));
+        }
+      });
+    }
+  }, []);
+
+  // Sync to LocalStorage (with IndexedDB overflow fallback so products never vanish on 5MB quota)
+  useEffect(() => {
+    const serialized = JSON.stringify(productsList);
+    saveProductsOverflowDB(serialized);
+    try {
+      localStorage.setItem('yg_products', serialized);
+      localStorage.removeItem('yg_products_overflow');
+    } catch (err) {
+      console.warn('LocalStorage quota reached for products; using IndexedDB backup.', err);
+      try {
+        localStorage.setItem('yg_products_overflow', '1');
+      } catch {}
+    }
   }, [productsList]);
 
   useEffect(() => {
@@ -2029,9 +2495,6 @@ export default function App() {
     notes: ''
   });
 
-  // Corte de Caja States
-  const [selectedCashier, setSelectedCashier] = useState('Izar Salas');
-
   // Sales by Period States
   const [salesStartDate, setSalesStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [salesEndDate, setSalesEndDate] = useState(new Date().toISOString().split('T')[0]);
@@ -2076,6 +2539,16 @@ export default function App() {
   const [viewingHistoryId, setViewingHistoryId] = useState<number | null>(null);
   const [financingCustomerFilter, setFinancingCustomerFilter] = useState<number | null>(null);
   const [showCommonProductDialog, setShowCommonProductDialog] = useState(false);
+  const [showQuickChargeDialog, setShowQuickChargeDialog] = useState(false);
+  const [quickChargeForm, setQuickChargeForm] = useState({
+    amount: '',
+    concept: 'Cobro Directo / Monto Libre',
+    paymentMethod: 'efectivo' as 'efectivo' | 'tarjeta' | 'transferencia' | 'dolares',
+    receivedAmount: '',
+    reference: '',
+    bank: 'Banco Popular',
+    printTicket: true
+  });
   const [showNoteDialog, setShowNoteDialog] = useState(false);
   const [showPreCuentaNoteDialog, setShowPreCuentaNoteDialog] = useState(false);
   const [preCuentaNote, setPreCuentaNote] = useState('');
@@ -2098,18 +2571,53 @@ export default function App() {
   // Barcode Scanner Integration (Compatible with any scanner)
   const barcodeBufferRef = useRef<string>('');
   const lastBarcodeKeyTimeRef = useRef<number>(0);
+  const lastAddedByScanRef = useRef<{ id: string; time: number } | null>(null);
+  const isSavingProductRef = useRef<boolean>(false);
+
+  const triggerSingleScanAdd = (product: any, toastText?: string) => {
+    if (!product) return;
+    const prodId = String(product.id);
+    const now = Date.now();
+    if (
+      lastAddedByScanRef.current &&
+      lastAddedByScanRef.current.id === prodId &&
+      now - lastAddedByScanRef.current.time < 450
+    ) {
+      return;
+    }
+    lastAddedByScanRef.current = { id: prodId, time: now };
+    barcodeBufferRef.current = '';
+    addToCart(product);
+    if (toastText) {
+      showMessage(toastText, 'success');
+    }
+  };
 
   useEffect(() => {
     const handleScannerInput = (e: KeyboardEvent) => {
+      // Shortcut F4: Open Quick Charge Dialog
+      if (e.key === 'F4') {
+        e.preventDefault();
+        setQuickChargeForm({
+          amount: '',
+          concept: 'Cobro Directo / Monto Libre',
+          paymentMethod: 'efectivo',
+          receivedAmount: '',
+          reference: '',
+          bank: 'Banco Popular',
+          printTicket: true
+        });
+        setShowQuickChargeDialog(true);
+        return;
+      }
+
       // Only active in 'ventas' view and when not in checkout or other blocking dialogs
-      if (currentView !== 'ventas' || isCheckoutOpen || showNoteDialog || showCommonProductDialog) {
+      if (currentView !== 'ventas' || isCheckoutOpen || showNoteDialog || showCommonProductDialog || showQuickChargeDialog) {
         return;
       }
 
       // If focus is in another input (like customer search or name fields), don't intercept typing
       if (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) {
-        // If it's the main POS search, we still capture the buffer, but we might let the input handle Enter
-        // to avoid double add. However, scanners are mostly used to "Add to Cart" directly.
         if (document.activeElement !== ventasSearchRef.current) {
            return;
         }
@@ -2128,29 +2636,25 @@ export default function App() {
       if (e.key === 'Enter') {
         const code = barcodeBufferRef.current.trim();
         if (code.length >= 3) {
-          const product = productsList.find(p => p.barcode === code || p.id.toString() === code);
+          const product = productsList.find(p => (p.barcode || '').toString().trim() === code || String(p.id) === code);
           if (product) {
             e.preventDefault();
             e.stopPropagation();
-            addToCart(product);
-            showMessage(`Escaneado: ${product.name}`, 'success');
-            setSearchTerm(''); // Clear input in case scanner was typing there
-            barcodeBufferRef.current = '';
+            triggerSingleScanAdd(product, `Escaneado: ${product.name}`);
+            setSearchTerm('');
             return;
           }
         }
         // If Enter is pressed but we didn't add anything (maybe scanner suffix), clear buffer
         barcodeBufferRef.current = '';
       } else if (e.key.length === 1) {
-        // Scanners usually don't trigger Shift/Alt as separate keys but as modified chars
-        // We only append if it's a printable character
         barcodeBufferRef.current += e.key;
       }
     };
 
     window.addEventListener('keydown', handleScannerInput, true); // Use capture phase to be first
     return () => window.removeEventListener('keydown', handleScannerInput, true);
-  }, [currentView, isCheckoutOpen, showNoteDialog, showCommonProductDialog, productsList]);
+  }, [currentView, isCheckoutOpen, showNoteDialog, showCommonProductDialog, showQuickChargeDialog, productsList]);
   const [saleNote, setSaleNote] = useState('');
   const [commonProductForm, setCommonProductForm] = useState({
     name: '',
@@ -2169,8 +2673,6 @@ export default function App() {
     installmentAmount: 0
   });
 
-  const cashiers = ['Izar Salas', 'Juan Pérez', 'María García', 'Pedro López'];
-
   // Product Form State
   const [productForm, setProductForm] = useState({
     barcode: '',
@@ -2186,7 +2688,7 @@ export default function App() {
     image: null as string | null
   });
 
-  const optimizeImage = (file: File, callback: (dataUrl: string) => void) => {
+  const optimizeImage = (file: File, callback: (dataUrl: string) => void, maxSize = 420) => {
     if (file.size > 2 * 1024 * 1024) {
       showMessage('La imagen es demasiado grande. Máximo 2MB.', 'error');
       return;
@@ -2199,25 +2701,24 @@ export default function App() {
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
-        const MAX_SIZE = 800;
 
         if (width > height) {
-          if (width > MAX_SIZE) {
-            height *= MAX_SIZE / width;
-            width = MAX_SIZE;
+          if (width > maxSize) {
+            height *= maxSize / width;
+            width = maxSize;
           }
         } else {
-          if (height > MAX_SIZE) {
-            width *= MAX_SIZE / height;
-            height = MAX_SIZE;
+          if (height > maxSize) {
+            width *= maxSize / height;
+            height = maxSize;
           }
         }
 
-        canvas.width = width;
-        canvas.height = height;
+        canvas.width = Math.max(1, Math.round(width));
+        canvas.height = Math.max(1, Math.round(height));
         const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
-        callback(canvas.toDataURL('image/jpeg', 0.7));
+        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        callback(canvas.toDataURL('image/jpeg', 0.68));
       };
       img.onerror = () => showMessage('Error al procesar la imagen', 'error');
       img.src = event.target?.result as string;
@@ -2232,7 +2733,7 @@ export default function App() {
       optimizeImage(file, (dataUrl) => {
         setProductForm(prev => ({ ...prev, image: dataUrl }));
         showMessage('Imagen optimizada y cargada', 'success');
-      });
+      }, 420);
     }
   };
 
@@ -2242,19 +2743,20 @@ export default function App() {
       optimizeImage(file, (dataUrl) => {
         setTicketConfig(prev => ({ ...prev, logo: dataUrl }));
         showMessage('Logo de factura actualizado correctamente', 'success');
-      });
+      }, 800);
     }
   };
 
-  const [editingProductId, setEditingProductId] = useState<number | null>(null);
+  const [editingProductId, setEditingProductId] = useState<string | number | null>(null);
 
   const findProduct = (term: string) => {
-    const lowerTerm = term.toLowerCase();
+    const trimmed = term.trim();
+    const lowerTerm = trimmed.toLowerCase();
     return productsList.find(p => 
-      p.id.toString() === term || 
-      p.barcode === term ||
-      p.name.toLowerCase() === lowerTerm ||
-      (p.description && p.description.toLowerCase() === lowerTerm)
+      String(p.id) === trimmed || 
+      (p.barcode && String(p.barcode).trim() === trimmed) ||
+      (p.name && p.name.toLowerCase().trim() === lowerTerm) ||
+      (p.description && p.description.toLowerCase().trim() === lowerTerm)
     );
   };
 
@@ -2306,26 +2808,39 @@ export default function App() {
           return;
         }
 
-        const newProducts: any[] = [];
+        const existingByBarcode = new Map<string, any>();
+        productsList.forEach(p => {
+          const bc = (p.barcode || '').toString().trim().toLowerCase();
+          if (bc) existingByBarcode.set(bc, p);
+        });
+
+        const baseTimestamp = Date.now() * 1000;
+        const importedProducts: any[] = [];
+        const seenBarcodesInFile = new Set<string>();
         const newDepts = new Set(departments);
 
-        data.forEach((row: any) => {
-          const barcode = row.Codigo?.toString() || row.barcode?.toString() || '';
-          const description = row.Descripcion?.toString() || row.description?.toString() || row.Nombre?.toString() || '';
+        data.forEach((row: any, idx: number) => {
+          const barcode = (row.Codigo?.toString() || row.barcode?.toString() || '').trim();
+          const description = (row.Descripcion?.toString() || row.description?.toString() || row.Nombre?.toString() || '').trim();
           if (!barcode || !description) return;
+
+          const barcodeKey = barcode.toLowerCase();
+          if (seenBarcodesInFile.has(barcodeKey)) return;
+          seenBarcodesInFile.add(barcodeKey);
 
           const sellType = (row.Tipo || row.sellType)?.toString().toLowerCase() === 'pesado' ? 'weight' : 'unit';
           const costPrice = parseFloat(row.Costo || row.costPrice) || 0;
           const sellPrice = parseFloat(row.Precio || row.sellPrice || row.price) || 0;
           const wholesalePrice = parseFloat(row.Mayoreo || row.wholesalePrice) || sellPrice;
-          const department = (row.Departamento || row.department || row.category)?.toString() || 'Sin Departamento';
+          const department = ((row.Departamento || row.department || row.category)?.toString() || 'Sin Departamento').trim() || 'Sin Departamento';
           const currentStock = parseFloat(row.Existencia || row.currentStock || row.stock) || 0;
           const minStock = parseFloat(row.Minimo || row.minStock) || 5;
 
           newDepts.add(department);
 
-          newProducts.push({
-            id: Date.now() + Math.random(),
+          const existingMatch = existingByBarcode.get(barcodeKey);
+          importedProducts.push({
+            id: existingMatch ? existingMatch.id : (baseTimestamp + idx),
             name: description,
             barcode,
             description,
@@ -2340,14 +2855,15 @@ export default function App() {
             currentStock,
             stock: currentStock,
             minStock,
-            image: null
+            image: existingMatch?.image || null
           });
         });
 
-        if (newProducts.length > 0) {
-          setProductsList(prev => [...prev, ...newProducts]);
+        if (importedProducts.length > 0) {
+          setProductsList(prev => deduplicateProducts([...prev, ...importedProducts]));
+          cloudSync.syncProductsBatch(importedProducts);
           setDepartments(Array.from(newDepts));
-          setImportStatus({ type: 'success', message: `Se importaron ${newProducts.length} productos exitosamente` });
+          setImportStatus({ type: 'success', message: `Se importaron ${importedProducts.length} productos exitosamente` });
         } else {
           setImportStatus({ type: 'error', message: 'No se encontraron productos válidos en el archivo' });
         }
@@ -2574,131 +3090,263 @@ export default function App() {
     showMessage('Cotización eliminada', 'info');
   };
 
+  const escapeHtml = (value: any): string => {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  };
+
+  const formatPrintDateTime = (rawDate: any): string => {
+    try {
+      const d = rawDate ? new Date(rawDate) : new Date();
+      return !isNaN(d.getTime()) ? d.toLocaleString() : new Date().toLocaleString();
+    } catch {
+      return new Date().toLocaleString();
+    }
+  };
+
+  const formatPrintDate = (rawDate: any): string => {
+    try {
+      const d = rawDate ? new Date(rawDate) : new Date();
+      return !isNaN(d.getTime()) ? d.toLocaleDateString() : new Date().toLocaleDateString();
+    } catch {
+      return new Date().toLocaleDateString();
+    }
+  };
+
+  const getPrintLayoutMetrics = (selectedSize?: string) => {
+    const size = selectedSize || ticketConfig?.printSize || '80mm';
+    const isOffice = size === 'office';
+    const is58 = size === '58mm';
+    const maxWidth = isOffice ? '190mm' : (is58 ? '54mm' : '76mm');
+    const padding = isOffice ? '0' : (is58 ? '1.5mm 2mm' : '2mm 3mm');
+    const pageRule = isOffice
+      ? '@page { size: auto; margin: 10mm; }'
+      : `@page { size: ${is58 ? '58mm' : '80mm'} auto; margin: 0; }`;
+
+    let fontMultiplier = 1;
+    if (ticketConfig?.fontSize === 'sm') fontMultiplier = 0.85;
+    if (ticketConfig?.fontSize === 'lg') fontMultiplier = 1.2;
+
+    const baseFontSize = is58 ? 10 : (isOffice ? 13 : 11.5);
+    const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
+    const storeNameSize = `${Math.round((isOffice ? 26 : (is58 ? 15 : 18)) * fontMultiplier)}px`;
+    const subFontSize = `${Math.round((isOffice ? 11.5 : (is58 ? 9.5 : 10.5)) * fontMultiplier)}px`;
+    const totalsSize = `${Math.round((isOffice ? 16 : (is58 ? 12 : 13.5)) * fontMultiplier)}px`;
+    const fontFamily = ticketConfig?.fontFamily || (isOffice ? "'Inter', 'Segoe UI', Arial, sans-serif" : "'Courier New', Courier, monospace");
+    const fontWeight = ticketConfig?.isBold ? 'bold' : 'normal';
+
+    return {
+      size,
+      isOffice,
+      is58,
+      maxWidth,
+      padding,
+      pageRule,
+      fontSize,
+      storeNameSize,
+      subFontSize,
+      totalsSize,
+      fontFamily,
+      fontWeight,
+    };
+  };
+
   const printHTML = (html: string) => {
     try {
-      // Use hidden iframe for printing to avoid popup blockers and UI hangs
-      let printFrame = document.getElementById('print-iframe') as HTMLIFrameElement;
-      if (!printFrame) {
-        printFrame = document.createElement('iframe');
-        printFrame.id = 'print-iframe';
-        printFrame.style.position = 'fixed';
-        printFrame.style.right = '100vw';
-        printFrame.style.bottom = '100vh';
-        printFrame.style.width = '0';
-        printFrame.style.height = '0';
-        printFrame.style.border = 'none';
-        document.body.appendChild(printFrame);
+      const existingFrame = document.getElementById('print-iframe');
+      if (existingFrame) {
+        existingFrame.remove();
       }
 
+      const printFrame = document.createElement('iframe');
+      printFrame.id = 'print-iframe';
+      printFrame.setAttribute('aria-hidden', 'true');
+      printFrame.style.position = 'fixed';
+      printFrame.style.left = '-10000px';
+      printFrame.style.top = '0';
+      printFrame.style.width = '210mm';
+      printFrame.style.height = '297mm';
+      printFrame.style.opacity = '0';
+      printFrame.style.pointerEvents = 'none';
+      printFrame.style.border = 'none';
+      document.body.appendChild(printFrame);
+
       const doc = printFrame.contentWindow?.document || printFrame.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(html);
-        doc.close();
-        
-        // Fast, instant trigger (80ms delay minimizes hardware spool latency)
-        setTimeout(() => {
-          try {
-            printFrame.contentWindow?.focus();
-            printFrame.contentWindow?.print();
-          } catch (e) {
-            console.error("Iframe print error:", e);
-            // Fallback to traditional window if iframe is blocked
-            const fallbackWindow = window.open('', '_blank');
-            if (fallbackWindow) {
-              fallbackWindow.document.write(html);
-              fallbackWindow.document.close();
-            }
-          }
-        }, 80);
+      const win = printFrame.contentWindow;
+      if (!doc || !win) {
+        throw new Error('No se pudo inicializar el documento de impresión');
       }
+
+      const normalizedHtml = /^\s*<!doctype/i.test(html) ? html : `<!DOCTYPE html>${html}`;
+      doc.open();
+      doc.write(normalizedHtml);
+      doc.close();
+
+      let printed = false;
+      const cleanup = () => {
+        setTimeout(() => {
+          if (printFrame.isConnected) {
+            printFrame.remove();
+          }
+        }, 1000);
+      };
+
+      const triggerPrint = () => {
+        if (printed || !printFrame.isConnected) return;
+        printed = true;
+        try {
+          win.addEventListener('afterprint', cleanup, { once: true });
+          win.focus();
+          win.print();
+          setTimeout(() => {
+            if (printFrame.isConnected) {
+              printFrame.remove();
+            }
+          }, 60000);
+        } catch (e) {
+          console.error("Iframe print error:", e);
+          if (printFrame.isConnected) {
+            printFrame.remove();
+          }
+          showMessage('No se pudo abrir la ventana de impresión', 'error');
+        }
+      };
+
+      const waitForImages = (): Promise<void> => {
+        const imgs = Array.from(doc.images || []);
+        if (imgs.length === 0) return Promise.resolve();
+
+        return Promise.race([
+          Promise.all(
+            imgs.map(
+              (img) =>
+                new Promise<void>((resolve) => {
+                  const finish = () => {
+                    if (typeof img.decode === 'function') {
+                      img.decode().catch(() => {}).finally(resolve);
+                    } else {
+                      resolve();
+                    }
+                  };
+                  if (img.complete) {
+                    finish();
+                  } else {
+                    img.addEventListener('load', finish, { once: true });
+                    img.addEventListener('error', () => resolve(), { once: true });
+                  }
+                })
+            )
+          ).then(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      };
+
+      const waitForFonts = (): Promise<void> => {
+        if (!doc.fonts || !doc.fonts.ready) return Promise.resolve();
+        return Promise.race([
+          doc.fonts.ready.then(() => undefined).catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, 350)),
+        ]);
+      };
+
+      // Safety fallback in case document promise chains stall
+      const safetyTimer = setTimeout(triggerPrint, 2000);
+
+      Promise.all([waitForImages(), waitForFonts()]).finally(() => {
+        clearTimeout(safetyTimer);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(triggerPrint);
+        });
+      });
     } catch (err) {
       console.error("Print utility error:", err);
-      const fallbackWindow = window.open('', '_blank');
-      if (fallbackWindow) {
-        fallbackWindow.document.write(html);
-        fallbackWindow.document.close();
-      }
+      showMessage('Error al preparar el documento para imprimir', 'error');
     }
   };
 
   const handlePrintQuotation = (quot: Quotation) => {
-    const size = ticketConfig.printSize || '80mm';
-    const isOffice = size === 'office';
-    const width = isOffice ? '210mm' : size;
-    const padding = isOffice ? '20mm' : '5mm';
-
-    // Base font sizes for different paper sizes
-    let fontMultiplier = 1;
-    if (ticketConfig.fontSize === 'sm') fontMultiplier = 0.8;
-    if (ticketConfig.fontSize === 'lg') fontMultiplier = 1.25;
-
-    const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
-    const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
-    const storeNameSize = `${Math.round((isOffice ? 28 : 18) * fontMultiplier)}px`;
-    const subFontSize = `${Math.round((isOffice ? 12 : 11) * fontMultiplier)}px`;
-    const totalsSize = `${Math.round((isOffice ? 16 : 13) * fontMultiplier)}px`;
+    const m = getPrintLayoutMetrics();
+    const quotItems = Array.isArray(quot.items) ? quot.items : [];
+    const quotTotal = Number(quot.total || 0);
+    const quotItbis = Number(quot.itbis || 0);
+    const quotSubtotal = quotTotal / (quotItbis > 0 ? 1.18 : 1);
 
     const html = `
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>Cotización - ${quot.customerName}</title>
+          <meta charset="utf-8" />
+          <title>Cotización - ${escapeHtml(quot.customerName)}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-            body { 
-              font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-              font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-              width: ${width}; 
-              margin: 0 auto; 
-              padding: ${padding};
+            *, *::before, *::after { box-sizing: border-box; }
+            html, body {
+              margin: 0 auto;
+              padding: 0;
+              background: #fff;
               color: #000;
-              line-height: 1.4;
             }
-            .header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #000; padding-bottom: 10px; }
-            .logo { max-width: ${isOffice ? '60mm' : '40mm'}; margin-bottom: 10px; }
-            .store-name { font-size: ${storeNameSize}; font-weight: 900; text-transform: uppercase; }
-            .doc-type { 
-              background: #000; 
-              color: #fff; 
-              display: inline-block; 
-              padding: 5px 15px; 
-              font-weight: 900; 
-              margin-top: 10px; 
-              border-radius: 5px;
-              font-size: ${totalsSize};
+            body {
+              font-family: ${m.fontFamily};
+              font-weight: ${m.fontWeight};
+              width: 100%;
+              max-width: ${m.maxWidth};
+              padding: ${m.padding};
+              line-height: 1.35;
+              font-size: ${m.fontSize};
+              overflow-wrap: anywhere;
             }
-            .info-grid { display: grid; grid-template-cols: 1fr 1fr; gap: 20px; margin: 20px 0; font-size: ${fontSize}; }
-            .items-table { width: 100%; border-collapse: collapse; margin: 20px 0; }
-            .items-table th { text-align: left; border-bottom: 2px solid #000; padding: 10px 5px; text-transform: uppercase; font-size: ${fontSize}; }
-            .items-table td { padding: 8px 5px; border-bottom: 1px solid #eee; font-size: ${fontSize}; }
-            .total-section { margin-top: 20px; text-align: right; }
-            .total-row { display: flex; justify-content: flex-end; gap: 20px; margin: 5px 0; font-size: ${fontSize}; }
-            .total-row.grand { font-size: ${totalsSize}; font-weight: 900; border-top: 2px solid #000; padding-top: 5px; margin-top: 10px; }
-            .disclaimer { margin-top: 40px; font-size: ${subFontSize}; font-style: italic; text-align: center; border: 1px dashed #ccc; padding: 10px; }
+            .header { text-align: center; margin-bottom: ${m.isOffice ? '16px' : '10px'}; border-bottom: 2px solid #000; padding-bottom: 8px; }
+            .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 6px; }
+            .store-name { font-size: ${m.storeNameSize}; font-weight: 900; text-transform: uppercase; }
+            .doc-type {
+              background: #000;
+              color: #fff;
+              display: inline-block;
+              padding: 4px 12px;
+              font-weight: 900;
+              margin-top: 8px;
+              border-radius: 4px;
+              font-size: ${m.totalsSize};
+            }
+            .info-grid { display: ${m.isOffice ? 'grid' : 'block'}; grid-template-cols: 1fr 1fr; gap: 16px; margin: 12px 0; font-size: ${m.fontSize}; }
+            .info-right { text-align: ${m.isOffice ? 'right' : 'left'}; margin-top: ${m.isOffice ? '0' : '6px'}; }
+            .items-table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+            .items-table th { text-align: left; border-bottom: 2px solid #000; padding: 6px 3px; text-transform: uppercase; font-size: ${m.subFontSize}; }
+            .items-table td { padding: 5px 3px; border-bottom: 1px solid #ddd; font-size: ${m.fontSize}; vertical-align: top; }
+            .total-section { margin-top: 12px; text-align: right; break-inside: avoid; page-break-inside: avoid; }
+            .total-row { display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; margin: 4px 0; font-size: ${m.fontSize}; }
+            .total-row.grand { font-size: ${m.totalsSize}; font-weight: 900; border-top: 2px solid #000; padding-top: 6px; margin-top: 8px; }
+            .disclaimer { margin-top: 20px; font-size: ${m.subFontSize}; font-style: italic; text-align: center; border: 1px dashed #666; padding: 8px; break-inside: avoid; page-break-inside: avoid; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             @media print {
-              @page { margin: ${isOffice ? '10mm' : '0'}; }
-              body { margin: 0 auto; -webkit-print-color-adjust: exact; }
+              ${m.pageRule}
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             }
           </style>
         </head>
         <body>
           <div class="header">
-            ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
-            <div class="store-name">${ticketConfig.storeName}</div>
-            <div>${ticketConfig.address}</div>
-            <div>Tel: ${ticketConfig.phone} | RNC: ${ticketConfig.rnc}</div>
+            ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+            <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
+            ${ticketConfig?.address ? `<div>${escapeHtml(ticketConfig.address)}</div>` : ''}
+            <div>${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
             <div class="doc-type">COTIZACIÓN / PRESUPUESTO</div>
           </div>
 
           <div class="info-grid">
             <div>
               <strong>CLIENTE:</strong><br/>
-              ${quot.customerName}<br/>
-              Cotización #: ${quot.id.toString().slice(-8)}
+              ${escapeHtml(quot.customerName || 'Cliente')}<br/>
+              Cotización #: ${escapeHtml((quot.id ?? '').toString().slice(-8))}
             </div>
-            <div style="text-align: right;">
-              <strong>FECHA:</strong> ${new Date(quot.createdAt).toLocaleDateString()}<br/>
-              <strong>VENCE:</strong> ${new Date(quot.validUntil).toLocaleDateString()}<br/>
+            <div class="info-right">
+              <strong>FECHA:</strong> ${formatPrintDate(quot.createdAt)}<br/>
+              <strong>VENCE:</strong> ${formatPrintDate(quot.validUntil)}<br/>
               <strong>ESTADO:</strong> Pendiente
             </div>
           </div>
@@ -2707,47 +3355,51 @@ export default function App() {
             <thead>
               <tr>
                 <th>Descripción</th>
-                <th style="text-align: center;">Cant.</th>
-                <th style="text-align: right;">Precio</th>
-                <th style="text-align: right;">Total</th>
+                <th style="text-align: center; white-space: nowrap;">Cant.</th>
+                <th style="text-align: right; white-space: nowrap;">Precio</th>
+                <th style="text-align: right; white-space: nowrap;">Total</th>
               </tr>
             </thead>
             <tbody>
-              ${quot.items.map(item => `
-                <tr>
-                   <td>${item.name}</td>
-                   <td style="text-align: center;">${item.quantity}</td>
-                   <td style="text-align: right;">$${item.price.toFixed(2)}</td>
-                   <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
-                </tr>
-              `).join('')}
+              ${quotItems.map(item => {
+                const qty = Number(item.quantity || 0);
+                const price = Number(item.price || 0);
+                return `
+                  <tr>
+                     <td>${escapeHtml(item.name || 'Producto')}</td>
+                     <td style="text-align: center; white-space: nowrap;">${qty}</td>
+                     <td style="text-align: right; white-space: nowrap;">$${price.toFixed(2)}</td>
+                     <td style="text-align: right; white-space: nowrap;">$${(price * qty).toFixed(2)}</td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
 
           <div class="total-section">
             <div class="total-row">
               <span>Subtotal:</span>
-              <span style="width: 100px; font-weight: bold;">$${(quot.total / (quot.itbis > 0 ? 1.18 : 1)).toFixed(2)}</span>
+              <span style="min-width: 80px; font-weight: bold;">$${quotSubtotal.toFixed(2)}</span>
             </div>
-            ${quot.itbis > 0 ? `
+            ${quotItbis > 0 ? `
               <div class="total-row">
                 <span>ITBIS (18%):</span>
-                <span style="width: 100px; font-weight: bold;">$${quot.itbis.toFixed(2)}</span>
+                <span style="min-width: 80px; font-weight: bold;">$${quotItbis.toFixed(2)}</span>
               </div>
             ` : ''}
             <div class="total-row grand">
               <span>TOTAL RD$:</span>
-              <span style="width: 150px;">$${quot.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+              <span style="min-width: 95px;">$${quotTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
             </div>
           </div>
 
           <div class="disclaimer">
-            Esta cotización es válida por 15 días a partir de la fecha de emisión. 
-            Precios sujetos a cambios sin previo aviso según disponibilidad de inventario. 
+            Esta cotización es válida por 15 días a partir de la fecha de emisión.
+            Precios sujetos a cambios sin previo aviso según disponibilidad de inventario.
             Este documento no representa un comprobante fiscal final.
           </div>
 
-          <div style="text-align: center; margin-top: 50px; font-size: 10px; color: #666;">
+          <div style="text-align: center; margin-top: 24px; font-size: 10px; color: #555;">
             Generado por Y.G Facturación - ${new Date().toLocaleString()}
           </div>
         </body>
@@ -2808,18 +3460,22 @@ export default function App() {
     setConfirmDialog({
       text: `¿Estás seguro de que deseas cancelar la factura #${sale.id.toString().slice(-6)}? El stock será restaurado.`,
       onConfirm: () => {
-        // 1. Restaurar stock
-        setProductsList(prev => {
-          const newList = [...prev];
-          sale.items.forEach(saleItem => {
-            const productIndex = newList.findIndex(p => p.id === saleItem.id || p.barcode === saleItem.barcode);
-            if (productIndex !== -1 && newList[productIndex].useInventory) {
-              newList[productIndex].currentStock += saleItem.quantity;
-              newList[productIndex].stock = newList[productIndex].currentStock; 
-            }
-          });
-          return newList;
-        });
+        // 1. Restaurar stock sin mutar objetos existentes y sincronizar con la nube
+        const updatedProductsToSync: any[] = [];
+        setProductsList(prev => prev.map(p => {
+          const restoredQty = sale.items.reduce((sum: number, saleItem: any) => {
+            const matches = String(p.id) === String(saleItem.id) || (saleItem.barcode && p.barcode && String(p.barcode) === String(saleItem.barcode));
+            return matches ? sum + Number(saleItem.quantity || 0) : sum;
+          }, 0);
+          if (restoredQty > 0 && p.useInventory) {
+            const nextStock = Number(p.currentStock ?? p.stock ?? 0) + restoredQty;
+            const updatedProd = { ...p, currentStock: nextStock, stock: nextStock };
+            updatedProductsToSync.push(updatedProd);
+            return updatedProd;
+          }
+          return p;
+        }));
+        updatedProductsToSync.forEach(up => cloudSync.saveProduct(up));
 
         // 2. Actualizar estado de la venta
         const updatedSale = { ...sale, status: 'cancelada' as const };
@@ -2843,16 +3499,19 @@ export default function App() {
     setConfirmDialog({
       text: `¿Deseas procesar la devolución de ${returnQty} unidades de "${item.name}"?`,
       onConfirm: () => {
-        // 1. Restaurar stock del item devuelto
-        setProductsList(prev => {
-          const newList = [...prev];
-          const productIndex = newList.findIndex(p => p.id === item.id || p.barcode === item.barcode);
-          if (productIndex !== -1 && newList[productIndex].useInventory) {
-            newList[productIndex].currentStock += returnQty;
-            newList[productIndex].stock = newList[productIndex].currentStock;
+        // 1. Restaurar stock del item devuelto y sincronizar con la nube
+        let returnedUpdatedProduct: any = null;
+        setProductsList(prev => prev.map(p => {
+          const matches = String(p.id) === String(item.id) || (item.barcode && p.barcode && String(p.barcode) === String(item.barcode));
+          if (matches && p.useInventory) {
+            const nextStock = Number(p.currentStock ?? p.stock ?? 0) + returnQty;
+            const updatedProd = { ...p, currentStock: nextStock, stock: nextStock };
+            returnedUpdatedProduct = updatedProd;
+            return updatedProd;
           }
-          return newList;
-        });
+          return p;
+        }));
+        if (returnedUpdatedProduct) cloudSync.saveProduct(returnedUpdatedProduct);
 
         // 2. Actualizar venta (opcionalmente marcar como devuelta)
         const updatedSale = { ...sale, status: 'devuelta' as const };
@@ -2916,7 +3575,7 @@ export default function App() {
       tipAmount: tipAmount,
       total: total,
       paymentMethod: paymentMethod,
-      cashier: selectedCashier,
+      cashier: currentUser?.name || currentUser?.username || 'Cajero',
       customerId: selectedCustomerId,
       note: saleNote,
       status: 'completada' as const,
@@ -2978,14 +3637,19 @@ export default function App() {
     setUsdPaidAmount(''); // Reset USD amount
     setFinancingForm({ downPayment: 0, installments: 4, frequency: 'semanal' }); // Reset financing form
     
-    // Update inventory if enabled
+    // Update inventory if enabled and sync to cloud
+    const updatedAfterSale: any[] = [];
     setProductsList(prev => prev.map(p => {
-      const totalCartQty = cart.reduce((sum, item) => item.id === p.id ? sum + item.quantity : sum, 0);
-      if (totalCartQty > 0) {
-        return { ...p, stock: Math.max(0, p.stock - totalCartQty) };
+      const totalCartQty = cart.reduce((sum, item) => String(item.id) === String(p.id) ? sum + item.quantity : sum, 0);
+      if (totalCartQty > 0 && p.useInventory !== false) {
+        const nextStock = Math.max(0, Number(p.stock ?? p.currentStock ?? 0) - totalCartQty);
+        const updatedProd = { ...p, stock: nextStock, currentStock: nextStock };
+        updatedAfterSale.push(updatedProd);
+        return updatedProd;
       }
       return p;
     }));
+    updatedAfterSale.forEach(up => cloudSync.saveProduct(up));
 
     setShowSuccess(true);
     setTimeout(() => {
@@ -2995,6 +3659,136 @@ export default function App() {
       setPaidAmount('');
       setCurrentSaleEmployeeName(null);
     }, 2000);
+  };
+
+  const handleDirectQuickCharge = () => {
+    const amountNum = parseFloat(quickChargeForm.amount);
+    if (isNaN(amountNum) || amountNum <= 0) {
+      showMessage('Por favor ingresa un monto válido mayor a 0', 'error');
+      return;
+    }
+
+    if (quickChargeForm.paymentMethod === 'tarjeta' && !quickChargeForm.reference.trim()) {
+      showMessage('Por favor ingresa el número o referencia de tarjeta', 'error');
+      return;
+    }
+
+    if (quickChargeForm.paymentMethod === 'dolares') {
+      const usdReceived = parseFloat(quickChargeForm.receivedAmount);
+      if (isNaN(usdReceived) || usdReceived < (amountNum / usdRate)) {
+        showMessage(`Monto en dólares insuficiente. Mínimo: $${(amountNum / usdRate).toFixed(2)} USD`, 'error');
+        return;
+      }
+    }
+
+    if (quickChargeForm.paymentMethod === 'efectivo') {
+      const cashReceived = parseFloat(quickChargeForm.receivedAmount);
+      if (!isNaN(cashReceived) && cashReceived < amountNum) {
+        showMessage('El efectivo recibido no puede ser menor al monto a cobrar', 'error');
+        return;
+      }
+    }
+
+    const conceptText = quickChargeForm.concept.trim() || 'Cobro Directo / Monto Libre';
+
+    const quickItem: CartItem = {
+      id: Date.now(),
+      cartItemId: `quick-${Date.now()}`,
+      name: conceptText,
+      price: amountNum,
+      costPrice: 0,
+      quantity: 1
+    };
+
+    const newSale = {
+      id: Date.now(),
+      date: new Date().toISOString(),
+      items: [quickItem],
+      subtotal: amountNum,
+      discount: 0,
+      itbis: 0,
+      tipAmount: 0,
+      total: amountNum,
+      paymentMethod: quickChargeForm.paymentMethod,
+      cashier: currentUser?.name || currentUser?.username || 'Cajero',
+      customerId: selectedCustomerId,
+      note: `Cobro Rápido / Libre: ${conceptText}`,
+      status: 'completada' as const,
+      transferInfo: quickChargeForm.paymentMethod === 'transferencia' ? { 
+        bank: quickChargeForm.bank || 'Banco Popular', 
+        reference: quickChargeForm.reference.trim() 
+      } : null,
+      cardInfo: quickChargeForm.paymentMethod === 'tarjeta' ? { 
+        reference: quickChargeForm.reference.trim() 
+      } : null,
+      usdInfo: quickChargeForm.paymentMethod === 'dolares' ? {
+        rate: usdRate,
+        received: parseFloat(quickChargeForm.receivedAmount) || (amountNum / usdRate),
+        changeDop: Math.max(0, ((parseFloat(quickChargeForm.receivedAmount) || (amountNum / usdRate)) * usdRate) - amountNum)
+      } : null,
+      employeeName: currentSaleEmployeeName || undefined
+    };
+
+    setSalesHistory(prev => [newSale, ...prev]);
+    cloudSync.saveSale(newSale);
+
+    if (quickChargeForm.printTicket) {
+      handlePrintReceipt(newSale);
+    }
+
+    setShowQuickChargeDialog(false);
+    setShowSuccess(true);
+
+    const cashRec = parseFloat(quickChargeForm.receivedAmount);
+    const changeMsg = quickChargeForm.paymentMethod === 'efectivo' && !isNaN(cashRec) && cashRec > amountNum 
+      ? ` (Cambio: $${(cashRec - amountNum).toFixed(2)})` 
+      : '';
+
+    setQuickChargeForm({
+      amount: '',
+      concept: 'Cobro Directo / Monto Libre',
+      paymentMethod: 'efectivo',
+      receivedAmount: '',
+      reference: '',
+      bank: 'Banco Popular',
+      printTicket: true
+    });
+
+    setTimeout(() => {
+      setShowSuccess(false);
+    }, 2000);
+
+    showMessage(`¡Cobro de $${amountNum.toFixed(2)} procesado exitosamente!${changeMsg}`, 'success');
+  };
+
+  const handleAddQuickChargeToCart = () => {
+    const amountNum = parseFloat(quickChargeForm.amount);
+    if (isNaN(amountNum) || amountNum <= 0) {
+      showMessage('Por favor ingresa un monto válido mayor a 0', 'error');
+      return;
+    }
+    const conceptText = quickChargeForm.concept.trim() || 'Cobro Directo / Monto Libre';
+
+    addToCart({
+      id: Date.now(),
+      name: conceptText,
+      sellPrice: amountNum,
+      costPrice: 0,
+      stock: 999,
+      useInventory: false
+    });
+
+    setShowQuickChargeDialog(false);
+    setQuickChargeForm({
+      amount: '',
+      concept: 'Cobro Directo / Monto Libre',
+      paymentMethod: 'efectivo',
+      receivedAmount: '',
+      reference: '',
+      bank: 'Banco Popular',
+      printTicket: true
+    });
+    showMessage(`Monto de $${amountNum.toFixed(2)} agregado a la factura`, 'success');
   };
 
   const inventoryStats = useMemo(() => {
@@ -3048,7 +3842,7 @@ export default function App() {
       description: cashOutForm.description,
       category: cashOutForm.category,
       date: new Date().toISOString(),
-      cashier: selectedCashier
+      cashier: currentUser?.name || currentUser?.username || 'Cajero'
     };
 
     setCashOutsList(prev => [newCashOut, ...prev]);
@@ -3063,72 +3857,76 @@ export default function App() {
   };
 
   const handlePrintCashOut = (co: CashOut) => {
-    const size = ticketConfig.printSize || '80mm';
-    const isOffice = size === 'office';
-    const width = isOffice ? '210mm' : size;
-    const padding = isOffice ? '20mm' : '5mm';
+    const m = getPrintLayoutMetrics();
+    const amount = Number(co.amount || 0);
 
     const html = `
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>Recibo de Salida - ${ticketConfig.storeName}</title>
+          <meta charset="utf-8" />
+          <title>Recibo de Salida - ${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-            body { 
-              font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-              font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-              width: ${width}; 
-              min-height: ${isOffice ? '297mm' : 'auto'};
-              padding: ${padding}; 
-              margin: 0 auto; 
-              color: #000;
+            *, *::before, *::after { box-sizing: border-box; }
+            html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+            body {
+              font-family: ${m.fontFamily};
+              font-weight: ${m.fontWeight};
+              width: 100%;
+              max-width: ${m.maxWidth};
+              padding: ${m.padding};
+              font-size: ${m.fontSize};
+              line-height: 1.35;
+              overflow-wrap: anywhere;
             }
-            .header { text-align: center; border-bottom: 2px dashed #000; padding-bottom: 10px; margin-bottom: 10px; }
-            .logo { max-width: ${isOffice ? '60mm' : '40mm'}; margin-bottom: 5px; }
-            .title { font-size: ${isOffice ? '28px' : '18px'}; font-weight: bold; margin: 5px 0; }
-            .subtitle { font-size: ${isOffice ? '16px' : '12px'}; font-weight: bold; text-transform: uppercase; }
-            .content { margin-bottom: 20px; font-size: ${isOffice ? '16px' : '14px'}; }
-            .row { display: flex; justify-content: space-between; margin: 5px 0; }
-            .footer { border-top: 2px dashed #000; padding-top: 10px; margin-top: 20px; text-align: center; font-size: 12px; }
-            .signature { border-top: 1px solid #000; width: ${isOffice ? '80mm' : '40mm'}; display: inline-block; padding-top: 5px; margin-top: 30px; }
+            .header { text-align: center; border-bottom: 2px dashed #000; padding-bottom: 8px; margin-bottom: 10px; }
+            .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 5px; }
+            .title { font-size: ${m.storeNameSize}; font-weight: bold; margin: 4px 0; }
+            .subtitle { font-size: ${m.subFontSize}; font-weight: bold; text-transform: uppercase; }
+            .content { margin-bottom: 16px; font-size: ${m.fontSize}; }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 4px 0; }
+            .row span:last-child { flex-shrink: 0; white-space: nowrap; }
+            .footer { border-top: 2px dashed #000; padding-top: 8px; margin-top: 16px; text-align: center; font-size: ${m.subFontSize}; }
+            .signature { border-top: 1px solid #000; width: ${m.isOffice ? '70mm' : '42mm'}; display: inline-block; padding-top: 4px; margin-top: 28px; }
+            .signatures-wrap { text-align: center; margin-top: 20px; break-inside: avoid; page-break-inside: avoid; }
             @media print {
-              @page { margin: ${isOffice ? '10mm' : '0'}; }
-              body { margin: 0 auto; }
+              ${m.pageRule}
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             }
           </style>
         </head>
         <body>
           <div class="header">
-            ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
-            <div class="subtitle">${ticketConfig.storeName}</div>
+            ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+            <div class="subtitle">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
             <div class="title">COMPROBANTE DE SALIDA</div>
-            <div>${new Date(co.date).toLocaleString()}</div>
+            <div>${formatPrintDateTime(co.date)}</div>
           </div>
           <div class="content">
             <div class="row">
               <span>Nº Transacción:</span>
-              <span>#${co.id.toString().slice(-6)}</span>
+              <span>#${escapeHtml((co.id ?? '').toString().slice(-6))}</span>
             </div>
             <div class="row">
               <span>Cajero:</span>
-              <span>${co.cashier}</span>
+              <span>${escapeHtml(co.cashier || 'Cajero')}</span>
             </div>
             <div class="row">
               <span>Categoría:</span>
-              <span>${co.category}</span>
+              <span>${escapeHtml(co.category || 'General')}</span>
             </div>
-            <div style="margin-top: 15px; font-weight: bold;">Descripción:</div>
-            <div style="margin-bottom: 15px; border: 1px solid #eee; padding: 5px; min-height: 40px;">
-              ${co.description}
+            <div style="margin-top: 10px; font-weight: bold;">Descripción:</div>
+            <div style="margin-bottom: 12px; border: 1px solid #ccc; padding: 6px; min-height: 30px;">
+              ${escapeHtml(co.description || '')}
             </div>
-            <div class="row" style="font-size: ${isOffice ? '24px' : '20px'}; font-weight: bold; border-top: 1px solid #000; padding-top: 5px;">
+            <div class="row" style="font-size: ${m.totalsSize}; font-weight: bold; border-top: 1px solid #000; padding-top: 6px;">
               <span>TOTAL:</span>
-              <span>$${co.amount.toFixed(2)}</span>
+              <span>$${amount.toFixed(2)}</span>
             </div>
           </div>
-          <div style="text-align: center; margin-top: 40px;">
+          <div class="signatures-wrap">
             <div class="signature">Firma Autorizada</div>
-            <div class="signature" style="margin-top: 30px;">Recibido Conforme</div>
+            <div class="signature">Recibido Conforme</div>
           </div>
           <div class="footer">
             SISTEMA DE GESTIÓN Y.G FACTURACIÓN<br>
@@ -3145,75 +3943,76 @@ export default function App() {
     if (!account) return;
     
     try {
-      const size = ticketConfig.printSize || '80mm';
-      const isOffice = size === 'office';
-      const width = isOffice ? '210mm' : size;
-      const padding = isOffice ? '20mm' : '5mm';
-      
-      let fontMultiplier = 1;
-      if (ticketConfig.fontSize === 'sm') fontMultiplier = 0.8;
-      if (ticketConfig.fontSize === 'lg') fontMultiplier = 1.25;
-
-      const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
-      const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
+      const m = getPrintLayoutMetrics();
+      const items = Array.isArray(account.items) ? account.items : [];
+      const turnTotal = Number(account.total || 0);
 
       const html = `
+        <!DOCTYPE html>
         <html>
           <head>
-            <title>Ticket de Turno - #${account.turnNumber}</title>
+            <meta charset="utf-8" />
+            <title>Ticket de Turno - #${escapeHtml(account.turnNumber || '0')}</title>
             <style>
-               @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-              body { 
-                font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-                font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-                width: ${width}; 
-                margin: 0 auto; 
-                padding: ${padding};
-                color: #000;
+              *, *::before, *::after { box-sizing: border-box; }
+              html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+              body {
+                font-family: ${m.fontFamily};
+                font-weight: ${m.fontWeight};
+                width: 100%;
+                max-width: ${m.maxWidth};
+                padding: ${m.padding};
                 text-align: center;
+                font-size: ${m.fontSize};
+                line-height: 1.35;
+                overflow-wrap: anywhere;
               }
-              .header { border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 15px; }
-              .store-name { font-size: 14px; font-weight: bold; text-transform: uppercase; }
-              .turn-label { font-size: 16px; font-weight: 900; margin-top: 10px; text-transform: uppercase; }
-              .turn-number { font-size: 72px; font-weight: 900; margin: 10px 0; border: 4px solid #000; display: inline-block; padding: 10px 30px; border-radius: 20px; }
-              .info { font-size: ${fontSize}; margin: 15px 0; }
-              .items-list { text-align: left; font-size: ${fontSize}; margin: 15px 0; border-top: 1px dashed #000; padding-top: 10px; }
-              .footer { margin-top: 20px; font-size: 10px; opacity: 0.7; font-style: italic; }
+              .header { border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+              .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 5px; }
+              .store-name { font-size: ${m.storeNameSize}; font-weight: bold; text-transform: uppercase; }
+              .turn-label { font-size: ${m.totalsSize}; font-weight: 900; margin-top: 8px; text-transform: uppercase; }
+              .turn-number { font-size: ${m.is58 ? '48px' : '64px'}; font-weight: 900; margin: 8px 0; border: 3px solid #000; display: inline-block; padding: 8px 22px; border-radius: 16px; line-height: 1; }
+              .info { font-size: ${m.fontSize}; margin: 10px 0; }
+              .items-list { text-align: left; font-size: ${m.fontSize}; margin: 10px 0; border-top: 1px dashed #000; padding-top: 8px; }
+              .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 3px; }
+              .row span:last-child { flex-shrink: 0; white-space: nowrap; }
+              .footer { margin-top: 14px; font-size: ${m.subFontSize}; font-style: italic; }
               @media print {
-                @page { margin: 0; }
-                body { margin: 0 auto; }
+                ${m.pageRule}
+                body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
               }
             </style>
           </head>
           <body>
               <div class="header">
-                ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" style="max-width: 40mm; margin-bottom: 5px;" />` : ''}
-                <div class="store-name">${ticketConfig.storeName || 'TIENDA'}</div>
+                ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+                <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
               </div>
               
               <div class="turn-label">Su Turno Es:</div>
-              <div class="turn-number">${account.turnNumber || '0'}</div>
+              <div class="turn-number">${escapeHtml(account.turnNumber || '0')}</div>
               
               <div class="info">
-                <strong>Fecha:</strong> ${(() => {
-                  const d = account.createdAt ? new Date(account.createdAt) : new Date();
-                  return (d instanceof Date && !isNaN(d.getTime())) ? d.toLocaleString() : new Date().toLocaleString();
-                })()}<br>
-                <strong>Cliente:</strong> ${account.name || 'Cliente'}<br>
-                ${account.employeeName ? `<strong>Atendido por:</strong> ${account.employeeName}` : ''}
+                <strong>Fecha:</strong> ${formatPrintDateTime(account.createdAt)}<br>
+                <strong>Cliente:</strong> ${escapeHtml(account.name || 'Cliente')}<br>
+                ${account.employeeName ? `<strong>Atendido por:</strong> ${escapeHtml(account.employeeName)}` : ''}
               </div>
 
               <div class="items-list">
-                <div style="font-weight: bold; margin-bottom: 5px; text-transform: uppercase; font-size: 10px; border-bottom: 1px solid #000;">Servicios/Productos:</div>
-                ${Array.isArray(account.items) ? account.items.map(item => `
-                  <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
-                    <span>${item.quantity || 1}x ${item.name || 'Item'}</span>
-                    <span>$${((item.price || 0) * (item.quantity || 1)).toFixed(2)}</span>
-                  </div>
-                `).join('') : ''}
-                <div style="display: flex; justify-content: space-between; margin-top: 8px; font-weight: bold; font-size: 14px; border-top: 1px solid #000; padding-top: 4px;">
+                <div style="font-weight: bold; margin-bottom: 5px; text-transform: uppercase; font-size: ${m.subFontSize}; border-bottom: 1px solid #000; padding-bottom: 2px;">Servicios/Productos:</div>
+                ${items.map(item => {
+                  const qty = Number(item.quantity || 1);
+                  const price = Number(item.price || 0);
+                  return `
+                    <div class="row">
+                      <span>${qty}x ${escapeHtml(item.name || 'Item')}</span>
+                      <span>$${(price * qty).toFixed(2)}</span>
+                    </div>
+                  `;
+                }).join('')}
+                <div class="row" style="margin-top: 8px; font-weight: bold; font-size: ${m.totalsSize}; border-top: 1px solid #000; padding-top: 4px;">
                   <span>TOTAL ESTIMADO:</span>
-                  <span>$${(account.total || 0).toFixed(2)}</span>
+                  <span>$${turnTotal.toFixed(2)}</span>
                 </div>
               </div>
 
@@ -3308,91 +4107,85 @@ export default function App() {
     }
   };
 
-  const handlePrintCorteDeCaja = () => {
+  const handlePrintCorteDeCaja = (customCutoff?: { startIso?: string; endIso?: string; cashier?: string; label?: string }) => {
     try {
-      // Use hidden iframe for printing to avoid popup blockers and UI hangs
-      let printFrame = document.getElementById('print-iframe') as HTMLIFrameElement;
-      if (!printFrame) {
-        printFrame = document.createElement('iframe');
-        printFrame.id = 'print-iframe';
-        printFrame.style.position = 'fixed';
-        printFrame.style.right = '100%';
-        printFrame.style.bottom = '100%';
-        printFrame.style.width = '0';
-        printFrame.style.height = '0';
-        printFrame.style.border = 'none';
-        document.body.appendChild(printFrame);
-      }
+      const m = getPrintLayoutMetrics();
+      const useEndIso = customCutoff?.endIso || (activeCorteRange.mode === 'active' ? new Date().toISOString() : activeCorteRange.endIso);
+      const useStartIso = customCutoff?.startIso || activeCorteRange.startIso;
+      const useCashier = customCutoff?.cashier || activeCorteRange.cashier;
+      const useLabel = customCutoff?.label || activeCorteRange.label;
+      const report = computeCorteReportData(useStartIso, useEndIso, useCashier, useLabel, activeCorteRange.baseCash);
 
-      const size = ticketConfig?.printSize || '80mm';
-      const isOffice = size === 'office';
-      const width = isOffice ? '210mm' : size;
-      const padding = isOffice ? '20mm' : '5mm';
-      
-      let fontMultiplier = 1;
-      if (ticketConfig?.fontSize === 'sm') fontMultiplier = 0.8;
-      if (ticketConfig?.fontSize === 'lg') fontMultiplier = 1.25;
-
-      const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
-      const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
-
-      const tInitial = Number(initialCash || 0);
-      const tCash = Number(dailySummary?.cash || 0);
-      const tDolares = Number(dailySummary?.dolares || 0);
-      const tCard = Number(dailySummary?.card || 0);
-      const tTransfer = Number(dailySummary?.transfer || 0);
-      const tExpenses = Number(dailySummary?.expenses || 0);
+      const tInitial = Number(report.initialCash || 0);
+      const tCash = Number(report.summary?.cash || 0);
+      const tDolares = Number(report.summary?.dolares || 0);
+      const tCard = Number(report.summary?.card || 0);
+      const tTransfer = Number(report.summary?.transfer || 0);
+      const tExpenses = Number(report.summary?.expenses || 0);
       const tExpected = tInitial + tCash + tDolares;
-      const tProfit = Number(profitStats?.diario || 0);
+      const tProfit = Number(report.profitMetrics.netProfit || 0);
+      const tCollected = Number(report.profitMetrics.collectedSales || 0);
+      const tCost = Number(report.profitMetrics.totalCost || 0);
 
-      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+      const txs = Array.isArray(report.transactions) ? report.transactions : [];
+      const depts = Array.isArray(report.departmentsSummary) ? report.departmentsSummary : [];
+      const emps = Array.isArray(report.employeesSummary) ? report.employeesSummary : [];
 
       const html = `
+        <!DOCTYPE html>
         <html>
           <head>
-            <title>Corte de Caja - ${corteDate || ''}</title>
+            <meta charset="utf-8" />
+            <title>Corte de Caja - ${escapeHtml(corteDate || '')}</title>
             <style>
-               @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&display=swap');
-              body { 
-                font-family: ${ticketConfig?.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-                font-weight: ${ticketConfig?.isBold ? 'bold' : 'normal'};
-                width: ${width}; 
-                margin: 0 auto; 
-                padding: ${padding};
-                color: #000;
+              *, *::before, *::after { box-sizing: border-box; }
+              html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+              body {
+                font-family: ${m.fontFamily};
+                font-weight: ${m.fontWeight};
+                width: 100%;
+                max-width: ${m.maxWidth};
+                padding: ${m.padding};
                 text-align: left;
-                font-size: ${fontSize};
-                line-height: 1.4;
+                font-size: ${m.fontSize};
+                line-height: 1.35;
+                overflow-wrap: anywhere;
               }
-              .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 15px; }
-              .store-name { font-size: 16px; font-weight: bold; text-transform: uppercase; }
-              .title { font-size: 14px; font-weight: 900; margin: 10px 0; text-transform: uppercase; text-align: center; }
-              .section-title { font-weight: bold; text-transform: uppercase; border-bottom: 1px solid #000; margin-top: 15px; margin-bottom: 5px; font-size: ${fontSize}; }
-              .row { display: flex; justify-content: space-between; margin-bottom: 3px; }
-              .total-row { display: flex; justify-content: space-between; margin-top: 8px; font-weight: bold; font-size: ${isOffice ? '16px' : '14px'}; border-top: 1px solid #000; padding-top: 4px; }
-              .footer { margin-top: 30px; font-size: 10px; text-align: center; opacity: 0.7; }
-              .signatures { margin-top: 40px; display: flex; justify-content: space-between; font-size: 11px; }
-              .signature-line { border-top: 1px solid #000; width: 45%; text-align: center; padding-top: 5px; margin-top: 30px; }
+              .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+              .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 5px; }
+              .store-name { font-size: ${m.storeNameSize}; font-weight: bold; text-transform: uppercase; }
+              .title { font-size: ${m.totalsSize}; font-weight: 900; margin: 8px 0 4px 0; text-transform: uppercase; text-align: center; }
+              .subtitle-badge { text-align: center; font-size: ${m.subFontSize}; font-weight: bold; text-transform: uppercase; border: 1px solid #000; padding: 2px 6px; margin-bottom: 8px; }
+              .section-title { font-weight: bold; text-transform: uppercase; border-bottom: 1px solid #000; margin-top: 12px; margin-bottom: 5px; font-size: ${m.fontSize}; padding-bottom: 2px; }
+              .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 3px; break-inside: avoid; page-break-inside: avoid; }
+              .row span:last-child { flex-shrink: 0; white-space: nowrap; }
+              .total-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 8px; font-weight: bold; font-size: ${m.totalsSize}; border-top: 2px solid #000; padding-top: 5px; break-inside: avoid; page-break-inside: avoid; }
+              .total-row span:last-child { flex-shrink: 0; white-space: nowrap; }
+              .profit-box { border: 1px solid #000; padding: 5px 6px; margin-top: 8px; break-inside: avoid; page-break-inside: avoid; }
+              .footer { margin-top: 20px; font-size: ${m.subFontSize}; text-align: center; opacity: 0.8; }
+              .signatures { margin-top: 28px; display: flex; justify-content: space-between; gap: 8px; font-size: ${m.subFontSize}; break-inside: avoid; page-break-inside: avoid; }
+              .signature-line { border-top: 1px solid #000; width: 46%; text-align: center; padding-top: 4px; margin-top: 24px; }
               @media print {
-                @page { margin: 0; }
-                body { margin: 0 auto; }
+                ${m.pageRule}
+                body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
               }
             </style>
           </head>
           <body>
               <div class="header">
-                ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${ticketConfig.logo}" style="max-width: 40mm; margin-bottom: 5px;" />` : ''}
-                <div class="store-name">${ticketConfig?.storeName || 'TIENDA'}</div>
-                <div style="font-size: 10px;">${ticketConfig?.address || ''}</div>
-                <div style="font-size: 10px;">${ticketConfig?.phone ? `Tel: ${ticketConfig.phone}` : ''} ${ticketConfig?.rnc ? `| RNC: ${ticketConfig.rnc}` : ''}</div>
+                ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+                <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
+                ${ticketConfig?.address ? `<div style="font-size: ${m.subFontSize};">${escapeHtml(ticketConfig.address)}</div>` : ''}
+                <div style="font-size: ${m.subFontSize};">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
               </div>
               
               <div class="title">REPORTE DE CORTE DE CAJA</div>
+              <div class="subtitle-badge">${escapeHtml(report.label)} (${report.validSalesCount} Ventas)</div>
               
-              <div style="margin-bottom: 15px;">
-                <strong>Fecha de Corte:</strong> ${corteDate || ''}<br>
-                <strong>Fecha Impresión:</strong> ${new Date().toLocaleString()}<br>
-                <strong>Cajero/Responsable:</strong> ${currentUser?.name || 'Administrador'}<br>
+              <div style="margin-bottom: 10px; font-size: ${m.subFontSize}; line-height: 1.45;">
+                <strong>Cajero / Turno:</strong> ${escapeHtml(report.cashier)}<br>
+                <strong>Inicio de Turno:</strong> ${escapeHtml(formatShiftDateTime(report.startIso))}<br>
+                <strong>Hora de Corte:</strong> ${escapeHtml(formatShiftDateTime(report.endIso))}<br>
               </div>
               
               <div class="section-title">Resumen de Caja</div>
@@ -3401,7 +4194,7 @@ export default function App() {
                 <span>$${tInitial.toFixed(2)}</span>
               </div>
               <div class="row">
-                <span>Ventas en Efectivo:</span>
+                <span>Efectivo Neto (Ingresos - Salidas):</span>
                 <span>$${tCash.toFixed(2)}</span>
               </div>
               <div class="row">
@@ -3412,7 +4205,7 @@ export default function App() {
                 <span>Bancos/Tarjetas:</span>
                 <span>$${(tCard + tTransfer).toFixed(2)}</span>
               </div>
-              <div class="row" style="color: red;">
+              <div class="row" style="color: #b91c1c;">
                 <span>Egresos / Gastos:</span>
                 <span>-$${tExpenses.toFixed(2)}</span>
               </div>
@@ -3422,33 +4215,44 @@ export default function App() {
                 <span>$${tExpected.toFixed(2)}</span>
               </div>
 
-              <div class="row" style="font-size: 11px; margin-top: 5px; opacity: 0.8;">
-                <span>Beneficio Neto del Día:</span>
-                <span>$${tProfit.toFixed(2)}</span>
+              <div class="profit-box">
+                <div style="font-weight: bold; text-transform: uppercase; font-size: ${m.subFontSize}; border-bottom: 1px dashed #000; padding-bottom: 2px; margin-bottom: 4px;">Ganancia Real del Turno</div>
+                <div class="row" style="font-size: ${m.subFontSize};">
+                  <span>Total Vendido:</span>
+                  <span>$${tCollected.toFixed(2)}</span>
+                </div>
+                <div class="row" style="font-size: ${m.subFontSize};">
+                  <span>Costo Productos:</span>
+                  <span>-$${tCost.toFixed(2)}</span>
+                </div>
+                <div class="row" style="font-weight: bold; font-size: ${m.fontSize}; margin-top: 3px; border-top: 1px solid #000; padding-top: 3px;">
+                  <span>BENEFICIO NETO:</span>
+                  <span>$${tProfit.toFixed(2)}</span>
+                </div>
               </div>
 
-              ${departmentSalesSummary.length > 0 ? `
+              ${depts.length > 0 ? `
               <div class="section-title">Ventas por Departamento</div>
-              ${departmentSalesSummary.map((dept: any) => `
-                <div class="row" style="font-size: 10px; padding: 2px 0; border-bottom: 1px dashed #eee;">
-                  <span><strong>${dept.name}</strong> (${dept.totalQty} unds)</span>
+              ${depts.map((dept: any) => `
+                <div class="row" style="font-size: ${m.subFontSize}; padding: 2px 0; border-bottom: 1px dashed #ddd;">
+                  <span><strong>${escapeHtml(dept.name)}</strong> (${Number(dept.totalQty || 0)} unds)</span>
                   <span>$${Number(dept.totalSales || 0).toFixed(2)}</span>
                 </div>
               `).join('')}
               ` : ''}
 
-              ${employeeTurnosSummary.length > 0 ? `
+              ${emps.length > 0 ? `
               <div class="section-title">Servicios por Personal (Turnos)</div>
-              ${employeeTurnosSummary.map((emp: any) => `
-                <div style="font-size: 10px; padding: 4px 0; border-bottom: 1px dashed #eee;">
+              ${emps.map((emp: any) => `
+                <div style="font-size: ${m.subFontSize}; padding: 4px 0; border-bottom: 1px dashed #ddd; break-inside: avoid; page-break-inside: avoid;">
                   <div class="row">
-                    <span><strong>${emp.name}</strong></span>
-                    <span><strong>${emp.totalTurns} ${emp.totalTurns === 1 ? 'Turno' : 'Turnos'}</strong></span>
+                    <span><strong>${escapeHtml(emp.name)}</strong></span>
+                    <span><strong>${Number(emp.totalTurns || 0)} ${emp.totalTurns === 1 ? 'Turno' : 'Turnos'}</strong></span>
                   </div>
-                  <div style="font-size: 8px; color: #444; padding-left: 5px; margin-top: 1px;">
-                    Detalle: ${emp.items.map((it: any) => `${it.name} (${it.qty})`).join(', ')}
+                  <div style="font-size: 9px; color: #444; padding-left: 4px; margin-top: 1px;">
+                    Detalle: ${(Array.isArray(emp.items) ? emp.items : []).map((it: any) => `${escapeHtml(it.name)} (${Number(it.qty || 0)})`).join(', ')}
                   </div>
-                  <div class="row" style="font-size: 8px; color: #111; padding-left: 5px; margin-top: 1px;">
+                  <div class="row" style="font-size: 9px; color: #111; padding-left: 4px; margin-top: 1px;">
                     <span>Monto Recaudado:</span>
                     <span>$${Number(emp.totalSales || 0).toFixed(2)}</span>
                   </div>
@@ -3457,17 +4261,17 @@ export default function App() {
               ` : ''}
 
               ${txs.length > 0 ? `
-              <div class="section-title">Movimientos del Día</div>
-              ${txs.slice(0, 50).map((tx: any) => {
+              <div class="section-title">Movimientos del Rango (${txs.length})</div>
+              ${txs.slice(0, 60).map((tx: any) => {
                 const txDate = tx.date ? new Date(tx.date) : new Date();
-                const timeStr = !isNaN(txDate.getTime()) 
-                  ? txDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+                const timeStr = !isNaN(txDate.getTime())
+                  ? txDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                   : '';
-                const txType = tx.type || 'Movimiento';
-                const txCust = tx.customer || 'General';
+                const txType = escapeHtml(tx.type || 'Movimiento');
+                const txCust = escapeHtml(tx.customer || 'General');
                 const amtSymbol = tx.isExpense ? '-' : '';
                 return `
-                  <div class="row" style="font-size: 10px; border-bottom: 1px dashed #eee; padding: 2px 0;">
+                  <div class="row" style="font-size: ${m.subFontSize}; border-bottom: 1px dashed #ddd; padding: 2px 0;">
                     <span style="font-family: monospace;">[${timeStr}] ${txType} (${txCust})</span>
                     <span>${amtSymbol}$${Number(tx.amount || 0).toFixed(2)}</span>
                   </div>
@@ -3481,42 +4285,28 @@ export default function App() {
               </div>
 
               <div class="footer">
-                YG Facturación - Reporte Generado Exitosamente.<br>
+                YG Facturación - Corte exacto (${escapeHtml(formatShiftTimeOnly(report.startIso))} - ${escapeHtml(formatShiftTimeOnly(report.endIso))}).<br>
                 ¡Buen Trabajo!
               </div>
           </body>
         </html>
       `;
 
-      const doc = printFrame.contentWindow?.document || printFrame.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(html);
-        doc.close();
-        
-        setTimeout(() => {
-          try {
-            printFrame.contentWindow?.focus();
-            printFrame.contentWindow?.print();
-          } catch (e) {
-            console.error("Iframe corte print error:", e);
-            // Fallback
-            const fallbackWindow = window.open('', '_blank');
-            if (fallbackWindow) {
-              fallbackWindow.document.write(html);
-              fallbackWindow.document.close();
-            }
-          }
-        }, 300);
-      }
+      printHTML(html);
     } catch (err) {
       console.error("Critical printing cashier closure error:", err);
       showMessage('No se pudo abrir la ventana de impresión para el corte', 'error');
     }
   };
 
-  const handleExportCortePDF = () => {
+  const handleExportCortePDF = (customCutoff?: { startIso?: string; endIso?: string; cashier?: string; label?: string }) => {
     try {
+      const useEndIso = customCutoff?.endIso || (activeCorteRange.mode === 'active' ? new Date().toISOString() : activeCorteRange.endIso);
+      const useStartIso = customCutoff?.startIso || activeCorteRange.startIso;
+      const useCashier = customCutoff?.cashier || activeCorteRange.cashier;
+      const useLabel = customCutoff?.label || activeCorteRange.label;
+      const report = computeCorteReportData(useStartIso, useEndIso, useCashier, useLabel, activeCorteRange.baseCash);
+
       const doc = new jsPDF({
         unit: 'mm',
         format: 'a4',
@@ -3569,42 +4359,45 @@ export default function App() {
         detailsY += 3.8;
       }
 
-      // Right Header Box (Corte Meta)
+      // Right Header Box (Corte Meta with Exact Shift Range)
       doc.setFillColor(254, 243, 199); // Amber-100
-      doc.roundedRect(125, 10, 70, 27, 3, 3, 'F');
+      doc.roundedRect(114, 10, 81, 30, 3, 3, 'F');
       doc.setDrawColor(245, 158, 11); // Amber-500
-      doc.roundedRect(125, 10, 70, 27, 3, 3, 'S');
+      doc.roundedRect(114, 10, 81, 30, 3, 3, 'S');
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(10.5);
       doc.setTextColor(180, 83, 9); // Amber-700
-      doc.text('CORTE DE CAJA', 130, 16.5);
+      doc.text(`CORTE DE CAJA - ${report.label.toUpperCase()}`, 118, 16);
 
-      doc.setFontSize(8);
+      doc.setFontSize(7.2);
       doc.setTextColor(60, 60, 60);
       doc.setFont('helvetica', 'normal');
-      doc.text(`Fecha Corte: ${corteDate || new Date().toISOString().split('T')[0]}`, 130, 22);
-      doc.text(`Generado: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 130, 26.5);
-      doc.text(`Cajero: ${currentUser?.name || 'Administrador'}`, 130, 31);
+      doc.text(`Cajero: ${(report.cashier || 'Administrador').slice(0, 32)}`, 118, 21.5);
+      doc.text(`Inicio: ${formatShiftDateTime(report.startIso)}`, 118, 26.5);
+      doc.text(`Corte:  ${formatShiftDateTime(report.endIso)}`, 118, 31.5);
+      doc.text(`Ventas en rango: ${report.validSalesCount} factura(s)`, 118, 36.5);
 
-      y = Math.max(42, detailsY + 4);
+      y = Math.max(45, detailsY + 5);
 
       // Financial Summary Values
-      const tInitial = Number(initialCash || 0);
-      const tCash = Number(dailySummary?.cash || 0);
-      const tDolares = Number(dailySummary?.dolares || 0);
-      const tCard = Number(dailySummary?.card || 0);
-      const tTransfer = Number(dailySummary?.transfer || 0);
-      const tExpenses = Number(dailySummary?.expenses || 0);
+      const tInitial = Number(report.initialCash || 0);
+      const tCash = Number(report.summary?.cash || 0);
+      const tDolares = Number(report.summary?.dolares || 0);
+      const tCard = Number(report.summary?.card || 0);
+      const tTransfer = Number(report.summary?.transfer || 0);
+      const tExpenses = Number(report.summary?.expenses || 0);
       const tExpected = tInitial + tCash + tDolares;
       const tDiff = countedCash - (tInitial + tCash);
-      const tProfit = Number(profitStats?.diario || 0);
+      const tProfit = Number(report.profitMetrics.netProfit || 0);
+      const tCollected = Number(report.profitMetrics.collectedSales || 0);
+      const tCost = Number(report.profitMetrics.totalCost || 0);
 
       // Section 1: Resumen Financiero
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
       doc.setTextColor(30, 30, 30);
-      doc.text('1. RESUMEN FINANCIERO DE CAJA', 15, y);
+      doc.text('1. RESUMEN FINANCIERO DE CAJA Y GANANCIA REAL DEL TURNO', 15, y);
       y += 4;
 
       const boxW = 42;
@@ -3652,35 +4445,37 @@ export default function App() {
 
       y += boxH + 4;
 
-      // Sub-row metrics
+      // Sub-row metrics + Exact Profit Breakdown
       doc.setFillColor(250, 250, 250);
-      doc.roundedRect(15, y, 180, 14, 2, 2, 'F');
+      doc.roundedRect(15, y, 180, 19, 2, 2, 'F');
       doc.setDrawColor(230, 230, 230);
-      doc.roundedRect(15, y, 180, 14, 2, 2, 'S');
+      doc.roundedRect(15, y, 180, 19, 2, 2, 'S');
 
       doc.setFontSize(7.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(80, 80, 80);
       doc.text(`Ventas USD: $${tDolares.toFixed(2)}`, 18, y + 5);
-      doc.text(`Total Egresos: -$${tExpenses.toFixed(2)}`, 60, y + 5);
-      doc.text(`Efectivo Contado: $${countedCash.toFixed(2)}`, 110, y + 5);
-      
+      doc.text(`Total Egresos: -$${tExpenses.toFixed(2)}`, 62, y + 5);
+      doc.text(`Efectivo Contado: $${countedCash.toFixed(2)}`, 114, y + 5);
+
+      doc.text(`Facturado Turno: $${tCollected.toFixed(2)}`, 18, y + 10.5);
+      doc.text(`Costo Mercancía: -$${tCost.toFixed(2)}`, 62, y + 10.5);
       doc.setFont('helvetica', 'bold');
+      doc.setTextColor(22, 101, 52);
+      doc.text(`Ganancia Real Turno: $${tProfit.toFixed(2)}`, 114, y + 10.5);
+      
       if (tDiff === 0) {
         doc.setTextColor(37, 99, 235);
-        doc.text(`Diferencia: $0.00 (Cuadre Exacto)`, 18, y + 10.5);
+        doc.text(`Diferencia Arqueo: $0.00 (Cuadre Exacto)`, 18, y + 16);
       } else if (tDiff > 0) {
         doc.setTextColor(22, 163, 74);
-        doc.text(`Diferencia: +$${tDiff.toFixed(2)} (Sobrante)`, 18, y + 10.5);
+        doc.text(`Diferencia Arqueo: +$${tDiff.toFixed(2)} (Sobrante)`, 18, y + 16);
       } else {
         doc.setTextColor(220, 38, 38);
-        doc.text(`Diferencia: -$${Math.abs(tDiff).toFixed(2)} (Faltante)`, 18, y + 10.5);
+        doc.text(`Diferencia Arqueo: -$${Math.abs(tDiff).toFixed(2)} (Faltante)`, 18, y + 16);
       }
 
-      doc.setTextColor(31, 41, 55);
-      doc.text(`Beneficio Neto: $${tProfit.toFixed(2)}`, 110, y + 10.5);
-
-      y += 19;
+      y += 23;
 
       // 2-Column Section: Desglose Denominaciones (Left) + Ventas por Departamento (Right)
       const start2ColY = y;
@@ -3756,14 +4551,17 @@ export default function App() {
       doc.text('Total', 176, rightY + 3.2);
       rightY += 5;
 
-      if (departmentSalesSummary.length === 0) {
+      const depts = report.departmentsSummary;
+      const emps = report.employeesSummary;
+
+      if (depts.length === 0) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
         doc.setTextColor(140, 140, 140);
         doc.text('Sin ventas por departamento registradas.', 112, rightY + 3.5);
         rightY += 7;
       } else {
-        departmentSalesSummary.forEach((dept: any) => {
+        depts.forEach((dept: any) => {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7);
           doc.setTextColor(40, 40, 40);
@@ -3780,7 +4578,7 @@ export default function App() {
       }
 
       // Services / Turnos por Personal (if any)
-      if (employeeTurnosSummary.length > 0) {
+      if (emps.length > 0) {
         rightY += 3;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
@@ -3797,7 +4595,7 @@ export default function App() {
         doc.text('Monto', 176, rightY + 3.2);
         rightY += 5;
 
-        employeeTurnosSummary.forEach((emp: any) => {
+        emps.forEach((emp: any) => {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7);
           doc.setTextColor(40, 40, 40);
@@ -3815,8 +4613,8 @@ export default function App() {
 
       y = Math.max(leftColEndY, rightY) + 3;
 
-      // Movimientos del Día (Table)
-      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+      // Movimientos del Turno (Table)
+      const txs = Array.isArray(report.transactions) ? report.transactions : [];
       if (y > 230) {
         doc.addPage();
         y = 15;
@@ -3825,7 +4623,7 @@ export default function App() {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
       doc.setTextColor(30, 30, 30);
-      doc.text(`5. MOVIMIENTOS Y TRANSACCIONES DEL DÍA (${txs.length} Registros)`, 15, y);
+      doc.text(`5. MOVIMIENTOS DEL RANGO (${formatShiftTimeOnly(report.startIso)} - ${formatShiftTimeOnly(report.endIso)} | ${txs.length} Reg.)`, 15, y);
       y += 3.5;
 
       doc.setFillColor(243, 244, 246);
@@ -3843,7 +4641,7 @@ export default function App() {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.setTextColor(140, 140, 140);
-        doc.text('No hay movimientos registrados para esta fecha.', 17, y + 3.5);
+        doc.text('No hay movimientos registrados en este rango horario.', 17, y + 3.5);
         y += 7;
       } else {
         txs.forEach((tx: any) => {
@@ -3908,10 +4706,12 @@ export default function App() {
       y += 22;
       doc.setFontSize(6.5);
       doc.setTextColor(150, 150, 150);
-      doc.text(`Documento generado por Y.G Facturación el ${new Date().toLocaleString()}`, 105, y, { align: 'center' });
+      doc.text(`Corte generado por Y.G Facturación | Rango: ${formatShiftDateTime(report.startIso)} - ${formatShiftDateTime(report.endIso)}`, 105, y, { align: 'center' });
 
-      const safeDateStr = (corteDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '_');
-      doc.save(`Corte_De_Caja_${safeDateStr}.pdf`);
+      const safeDateStr = (corteDate || getLocalDateString()).replace(/[^0-9-]/g, '_');
+      const safeStart = formatShiftTimeOnly(report.startIso).replace(/[^0-9a-zA-Z]/g, '');
+      const safeEnd = formatShiftTimeOnly(report.endIso).replace(/[^0-9a-zA-Z]/g, '');
+      doc.save(`Corte_Caja_${safeDateStr}_${safeStart}_a_${safeEnd}.pdf`);
       showMessage('Corte de caja exportado a PDF exitosamente', 'success');
     } catch (err) {
       console.error("Error exporting Corte PDF:", err);
@@ -3921,34 +4721,37 @@ export default function App() {
 
   const handleExportCorteExcel = () => {
     try {
-      const tInitial = Number(initialCash || 0);
-      const tCash = Number(dailySummary?.cash || 0);
-      const tDolares = Number(dailySummary?.dolares || 0);
-      const tCard = Number(dailySummary?.card || 0);
-      const tTransfer = Number(dailySummary?.transfer || 0);
-      const tExpenses = Number(dailySummary?.expenses || 0);
+      const report = activeCorteReport;
+      const tInitial = Number(report.initialCash || 0);
+      const tCash = Number(report.summary?.cash || 0);
+      const tDolares = Number(report.summary?.dolares || 0);
+      const tCard = Number(report.summary?.card || 0);
+      const tTransfer = Number(report.summary?.transfer || 0);
+      const tExpenses = Number(report.summary?.expenses || 0);
       const tExpected = tInitial + tCash + tDolares;
       const tDiff = countedCash - (tInitial + tCash);
-      const tProfit = Number(profitStats?.diario || 0);
+      const tProfit = Number(report.profitMetrics.netProfit || 0);
 
-      const txs = Array.isArray(dailyTransactions) ? dailyTransactions : [];
+      const txs = Array.isArray(report.transactions) ? report.transactions : [];
+      const depts = Array.isArray(report.departmentsSummary) ? report.departmentsSummary : [];
+      const emps = Array.isArray(report.employeesSummary) ? report.employeesSummary : [];
 
       const workbook = XLSX.utils.book_new();
 
       // Sheet 1: Resumen General
       const summaryData: any[] = [
-        ['REPORTE DE CORTE DE CAJA'],
+        [`REPORTE DE CORTE DE CAJA - ${report.label.toUpperCase()}`],
         ['Tienda / Negocio:', ticketConfig?.storeName || 'Y.G Facturación'],
         ['Dirección:', ticketConfig?.address || 'N/A'],
         ['Teléfono / RNC:', `${ticketConfig?.phone || 'N/A'} | RNC: ${ticketConfig?.rnc || 'N/A'}`],
-        ['Fecha del Corte:', corteDate || new Date().toISOString().split('T')[0]],
-        ['Fecha y Hora de Emisión:', new Date().toLocaleString()],
-        ['Cajero / Responsable:', currentUser?.name || 'Administrador'],
+        ['Inicio de Turno:', formatShiftDateTime(report.startIso)],
+        ['Hora de Corte:', formatShiftDateTime(report.endIso)],
+        ['Cajero / Responsable:', report.cashier || 'Administrador'],
         [],
         ['1. BALANCE Y RESUMEN FINANCIERO'],
         ['Concepto', 'Monto ($)'],
         ['Fondo Inicial (Base en Caja)', tInitial],
-        ['Ventas en Efectivo', tCash],
+        ['Ventas en Efectivo Neto', tCash],
         ['Ventas en Dólares (USD)', tDolares],
         ['Ventas con Tarjetas', tCard],
         ['Ventas por Transferencia Bancaria', tTransfer],
@@ -3958,7 +4761,9 @@ export default function App() {
         ['Total Efectivo Contado (Arqueo)', countedCash],
         ['Diferencia de Caja', tDiff],
         ['Estado del Cuadre', tDiff === 0 ? 'CUADRADO EXACTO' : tDiff > 0 ? 'SOBRANTE' : 'FALTANTE'],
-        ['Beneficio Neto Estimado del Día', tProfit],
+        ['Facturado en el Turno', report.profitMetrics.collectedSales],
+        ['Costo de Productos Vendidos', report.profitMetrics.totalCost],
+        ['Beneficio Neto Real del Turno', tProfit],
         [],
         ['2. DESGLOSE DE EFECTIVO (ARQUEO)'],
         ['Denominación', 'Cantidad', 'Subtotal ($)'],
@@ -3981,15 +4786,15 @@ export default function App() {
         [],
         ['3. VENTAS POR DEPARTAMENTO / CATEGORÍA'],
         ['Departamento', 'Unidades Vendidas', 'Total Vendido ($)', '% del Total'],
-        ...(departmentSalesSummary.length > 0 ? departmentSalesSummary.map((dept: any) => {
-          const totalSalesAll = departmentSalesSummary.reduce((acc: number, d: any) => acc + d.totalSales, 0);
+        ...(depts.length > 0 ? depts.map((dept: any) => {
+          const totalSalesAll = depts.reduce((acc: number, d: any) => acc + d.totalSales, 0);
           const pct = totalSalesAll > 0 ? ((dept.totalSales / totalSalesAll) * 100).toFixed(1) + '%' : '0%';
           return [dept.name, dept.totalQty, dept.totalSales, pct];
         }) : [['Sin ventas registradas en departamentos', 0, 0, '0%']]),
         [],
         ['4. SERVICIOS POR PERSONAL DE TRABAJO (TURNOS)'],
         ['Personal', 'Área', 'Turnos / Servicios', 'Total Recaudado ($)', 'Detalle de Servicios'],
-        ...(employeeTurnosSummary.length > 0 ? employeeTurnosSummary.map((emp: any) => {
+        ...(emps.length > 0 ? emps.map((emp: any) => {
           const foundEmpInfo = (employeesList || []).find((e: any) => e.name.toLowerCase().trim() === emp.name.toLowerCase().trim());
           const itemsStr = emp.items.map((it: any) => `${it.name} (x${it.qty})`).join(', ');
           return [emp.name, foundEmpInfo?.area || 'General', emp.totalTurns, emp.totalSales, itemsStr];
@@ -3998,15 +4803,15 @@ export default function App() {
 
       const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
       wsSummary['!cols'] = [
-        { wch: 35 },
-        { wch: 20 },
+        { wch: 38 },
+        { wch: 24 },
         { wch: 20 },
         { wch: 15 },
         { wch: 40 }
       ];
       XLSX.utils.book_append_sheet(workbook, wsSummary, "Resumen Corte");
 
-      // Sheet 2: Movimientos del Día
+      // Sheet 2: Movimientos del Rango
       const movementsData: any[] = [
         ['Hora', 'Tipo / Concepto', 'Detalle / Nota', 'Cliente', 'Método de Pago', 'Info Banco / Ref', 'Tipo Movimiento', 'Monto ($)']
       ];
@@ -4040,14 +4845,80 @@ export default function App() {
         { wch: 15 },
         { wch: 15 }
       ];
-      XLSX.utils.book_append_sheet(workbook, wsMovements, "Movimientos del Día");
+      XLSX.utils.book_append_sheet(workbook, wsMovements, "Movimientos del Turno");
 
-      const safeDateStr = (corteDate || new Date().toISOString().split('T')[0]).replace(/[^0-9-]/g, '_');
+      const safeDateStr = (corteDate || getLocalDateString()).replace(/[^0-9-]/g, '_');
       XLSX.writeFile(workbook, `Corte_De_Caja_${safeDateStr}.xlsx`);
       showMessage('Corte de caja exportado a Excel exitosamente', 'success');
     } catch (err) {
       console.error("Error exporting Corte Excel:", err);
       showMessage('Error al generar el archivo Excel del corte', 'error');
+    }
+  };
+
+  const handleOpenFinishShiftModal = () => {
+    const todayStr = getLocalDateString();
+    const cutoffNow = new Date().toISOString();
+    setCorteDate(todayStr);
+    setSelectedShiftFilter('active');
+    setFinishShiftCutoffTime(cutoffNow);
+    setCorteLiveNow(cutoffNow);
+    setSwitchCashierAfterFinish(true);
+    setShowFinishShiftModal(true);
+  };
+
+  const handleConfirmFinishShift = () => {
+    const cutoffEnd = finishShiftCutoffTime || new Date().toISOString();
+    const cashierName = currentUser?.name || currentUser?.username || 'Cajero';
+    const snapshot = computeCorteReportData(activeShiftStart, cutoffEnd, cashierName, 'Turno Cerrado', initialCash);
+
+    const newClosedShift: ClosedShift = {
+      id: Date.now(),
+      startTime: activeShiftStart,
+      endTime: cutoffEnd,
+      dateStr: getLocalDateString(new Date(cutoffEnd)),
+      cashier: cashierName,
+      initialCash: Number(initialCash || 0),
+      cashSales: Number(snapshot.summary.cash || 0),
+      cardSales: Number(snapshot.summary.card || 0),
+      transferSales: Number(snapshot.summary.transfer || 0),
+      dolaresSales: Number(snapshot.summary.dolares || 0),
+      expenses: Number(snapshot.summary.expenses || 0),
+      expectedCash: Number(initialCash || 0) + Number(snapshot.summary.cash || 0) + Number(snapshot.summary.dolares || 0),
+      countedCash: Number(countedCash || 0),
+      grossSales: Number(snapshot.profitMetrics.collectedSales || 0),
+      totalCost: Number(snapshot.profitMetrics.totalCost || 0),
+      netProfit: Number(snapshot.profitMetrics.netProfit || 0),
+      transactionsCount: snapshot.transactions.length
+    };
+
+    setClosedShifts(prev => [newClosedShift, ...prev]);
+    handleAutoBackup();
+
+    // Reiniciar cuenta de caja para el nuevo turno / nuevo cajero
+    const nextStartIso = new Date(Math.max(Date.now(), new Date(cutoffEnd).getTime() + 1)).toISOString();
+    setActiveShiftStart(nextStartIso);
+    setInitialCash(0);
+    setCashDenominations({
+      '2000': 0, '1000': 0, '500': 0, '200': 0, '100': 0, '50': 0, '25': 0, '10': 0, '5': 0, '1': 0
+    });
+    setCorteDate(getLocalDateString(new Date(nextStartIso)));
+    setSelectedShiftFilter('active');
+    setCorteLiveNow(nextStartIso);
+    setShowFinishShiftModal(false);
+    setFinishShiftCutoffTime(null);
+
+    if (switchCashierAfterFinish) {
+      setSkipAutoLoginOnce(true);
+      setSelectedUserForLogin(null);
+      setLoginPin('');
+      setCurrentUser(null);
+      setShowLogin(true);
+      setCurrentView('ventas');
+      showMessage('Turno finalizado y cuenta reiniciada. Seleccione el nuevo cajero.', 'success');
+    } else {
+      setCurrentView('ventas');
+      showMessage('Turno finalizado. Nuevo turno iniciado en $0.00.', 'success');
     }
   };
 
@@ -4069,71 +4940,74 @@ export default function App() {
   };
 
   const handlePrintPreReceipt = (account: OpenAccount, note?: string, selectedSize?: '80mm' | '58mm' | 'office') => {
-    const size = selectedSize || ticketConfig.printSize || '80mm';
-    const isOffice = size === 'office';
-    const width = isOffice ? '210mm' : size;
-    const padding = isOffice ? '20mm' : '5mm';
-    const fontSize = size === '58mm' ? '10px' : (isOffice ? '14px' : '12px');
-
-    const subtotal = account.items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-    // Note: Pre-receipts usually show the raw values or current cart state. 
-    // We'll calculate the totals based on the account object.
+    const m = getPrintLayoutMetrics(selectedSize);
+    const items = Array.isArray(account.items) ? account.items : [];
+    const subtotal = items.reduce((sum, item) => sum + (Number(item.price || 0) * Number(item.quantity || 0)), 0);
+    const accountTotal = Number(account.total ?? subtotal);
 
     const html = `
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>Pre-Cuenta - ${account.name}</title>
+          <meta charset="utf-8" />
+          <title>Pre-Cuenta - ${escapeHtml(account.name)}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-            body { 
-              font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-              font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-              width: ${width}; 
-              margin: 0 auto; 
-              padding: ${padding};
-              color: #000;
+            *, *::before, *::after { box-sizing: border-box; }
+            html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+            body {
+              font-family: ${m.fontFamily};
+              font-weight: ${m.fontWeight};
+              width: 100%;
+              max-width: ${m.maxWidth};
+              padding: ${m.padding};
+              font-size: ${m.fontSize};
+              line-height: 1.35;
+              overflow-wrap: anywhere;
             }
-            .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 15px; margin-bottom: 15px; }
-            .logo { max-width: ${isOffice ? '60mm' : '40mm'}; margin-bottom: 10px; }
-            .store-name { font-size: ${isOffice ? '24px' : '18px'}; font-weight: bold; text-transform: uppercase; }
-            .pre-bill-badge { 
-              background: #000; 
-              color: #fff; 
-              display: inline-block; 
-              padding: 5px 15px; 
-              font-weight: 900; 
-              margin-top: 10px; 
-              font-size: ${isOffice ? '16px' : '12px'};
+            .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 10px; }
+            .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 6px; }
+            .store-name { font-size: ${m.storeNameSize}; font-weight: bold; text-transform: uppercase; }
+            .pre-bill-badge {
+              background: #000;
+              color: #fff;
+              display: inline-block;
+              padding: 4px 10px;
+              font-weight: 900;
+              margin-top: 8px;
+              font-size: ${m.subFontSize};
             }
-            .info { font-size: ${fontSize}; margin: 15px 0; }
-            .items { font-size: ${fontSize}; width: 100%; border-collapse: collapse; margin: 15px 0; }
-            .items th { text-align: left; border-bottom: 1px solid #000; padding: 5px 0; }
-            .items td { padding: 5px 0; border-bottom: 1px solid #eee; }
-            .row { display: flex; justify-content: space-between; margin: 3px 0; }
-            .total-row { font-weight: bold; font-size: ${isOffice ? '20px' : '15px'}; border-top: 2px solid #000; margin-top: 10px; padding-top: 5px; }
-            .disclaimer { text-align: center; font-size: 10px; margin-top: 20px; font-style: italic; border: 1px dashed #000; padding: 10px; }
+            .info { font-size: ${m.fontSize}; margin: 10px 0; }
+            .items { font-size: ${m.fontSize}; width: 100%; border-collapse: collapse; margin: 10px 0; }
+            .items th { text-align: left; border-bottom: 1px solid #000; padding: 4px 2px; font-size: ${m.subFontSize}; }
+            .items td { padding: 4px 2px; border-bottom: 1px solid #ddd; vertical-align: top; }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 3px 0; }
+            .row span:last-child { flex-shrink: 0; white-space: nowrap; }
+            .total-row { font-weight: bold; font-size: ${m.totalsSize}; border-top: 2px solid #000; margin-top: 8px; padding-top: 5px; }
+            .total-section { break-inside: avoid; page-break-inside: avoid; }
+            .disclaimer { text-align: center; font-size: ${m.subFontSize}; margin-top: 14px; font-style: italic; border: 1px dashed #000; padding: 8px; break-inside: avoid; page-break-inside: avoid; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             @media print {
-              @page { margin: 0; }
-              body { margin: 0 auto; }
+              ${m.pageRule}
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             }
           </style>
         </head>
-         <body>
+        <body>
           <div class="header">
-            ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
-            <div class="store-name">${ticketConfig.storeName}</div>
+            ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+            <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
             <div class="pre-bill-badge">COPIA PARA EL CLIENTE - PRE-CUENTA</div>
           </div>
 
           <div class="info">
-            <div class="row"><span>MESA/PEDIDO:</span> <span>${account.name}</span></div>
+            <div class="row"><span>MESA/PEDIDO:</span> <span>${escapeHtml(account.name || 'Cuenta')}</span></div>
             <div class="row"><span>FECHA:</span> <span>${new Date().toLocaleString()}</span></div>
-            <div class="row"><span>ID TEMP:</span> <span>#${account.id.toString().slice(-6)}</span></div>
+            <div class="row"><span>ID TEMP:</span> <span>#${escapeHtml((account.id ?? '').toString().slice(-6))}</span></div>
           </div>
 
           ${note ? `
-          <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 8px 0; margin: 12px 0; font-size: ${fontSize}; word-wrap: break-word;">
-            <strong>NOTA:</strong> <span style="white-space: pre-wrap;">${note}</span>
+          <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 6px 0; margin: 10px 0; font-size: ${m.fontSize};">
+            <strong>NOTA:</strong> <span style="white-space: pre-wrap;">${escapeHtml(note)}</span>
           </div>
           ` : ''}
 
@@ -4141,18 +5015,22 @@ export default function App() {
             <thead>
               <tr>
                 <th>DESCRIPCIÓN</th>
-                <th style="text-align: center;">CANT</th>
-                <th style="text-align: right;">TOTAL</th>
+                <th style="text-align: center; white-space: nowrap;">CANT</th>
+                <th style="text-align: right; white-space: nowrap;">TOTAL</th>
               </tr>
             </thead>
             <tbody>
-              ${account.items.map(item => `
-                <tr>
-                  <td>${item.name}</td>
-                  <td style="text-align: center;">${item.quantity}</td>
-                  <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
-                </tr>
-              `).join('')}
+              ${items.map(item => {
+                const qty = Number(item.quantity || 0);
+                const price = Number(item.price || 0);
+                return `
+                  <tr>
+                    <td>${escapeHtml(item.name || 'Producto')}</td>
+                    <td style="text-align: center; white-space: nowrap;">${qty}</td>
+                    <td style="text-align: right; white-space: nowrap;">$${(price * qty).toFixed(2)}</td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
 
@@ -4163,7 +5041,7 @@ export default function App() {
             </div>
             <div class="row total-row">
               <span>TOTAL A PAGAR:</span>
-              <span>$${account.total.toFixed(2)}</span>
+              <span>$${accountTotal.toFixed(2)}</span>
             </div>
           </div>
 
@@ -4172,7 +5050,7 @@ export default function App() {
             FAVOR DIRÍJASE A LA CAJA PARA EL PAGO FINAL Y RECIBIR SU FACTURA.
           </div>
 
-          <div style="text-align: center; margin-top: 30px; font-size: 10px; color: #666;">
+          <div style="text-align: center; margin-top: 18px; font-size: 10px; color: #555;">
             ¡Gracias por visitarnos!
           </div>
         </body>
@@ -4183,151 +5061,170 @@ export default function App() {
   };
 
   const handlePrintReceipt = (sale: any) => {
-    const size = ticketConfig.printSize || '80mm';
-    const isOffice = size === 'office';
-    const width = isOffice ? '210mm' : size;
-    const padding = isOffice ? '20mm' : '5mm';
-    
-    // Base font sizes for different paper sizes
-    let fontMultiplier = 1;
-    if (ticketConfig.fontSize === 'sm') fontMultiplier = 0.8;
-    if (ticketConfig.fontSize === 'lg') fontMultiplier = 1.25;
-
-    const baseFontSize = size === '58mm' ? 10 : (isOffice ? 14 : 12);
-    const fontSize = `${Math.round(baseFontSize * fontMultiplier)}px`;
-    const storeNameSize = `${Math.round((isOffice ? 28 : 18) * fontMultiplier)}px`;
-    const subFontSize = `${Math.round((isOffice ? 12 : 11) * fontMultiplier)}px`;
-    const totalsSize = `${Math.round((isOffice ? 16 : 13) * fontMultiplier)}px`;
+    if (!sale) return;
+    const m = getPrintLayoutMetrics();
+    const saleItems = Array.isArray(sale.items) ? sale.items : [];
+    const saleSubtotal = Number(sale.subtotal ?? sale.total ?? 0);
+    const saleDiscount = Number(sale.discount || 0);
+    const saleItbis = Number(sale.itbis || 0);
+    const saleTip = Number(sale.tipAmount || 0);
+    const saleTotal = Number(sale.total || 0);
+    const saleIdShort = escapeHtml((sale.id ?? '').toString().slice(-8));
+    const customerName = sale.customerId
+      ? (customersList.find(c => c.id === sale.customerId)?.name || 'Cliente')
+      : '';
+    const cashierName = sale.cashier || currentUser?.name || currentUser?.username || 'Cajero';
 
     const html = `
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>Factura - ${ticketConfig.storeName}</title>
+          <meta charset="utf-8" />
+          <title>Factura - ${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</title>
           <style>
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=JetBrains+Mono:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@400;700&family=Outfit:wght@400;700&family=Anton&family=Satisfy&display=swap');
-            body { 
-              font-family: ${ticketConfig.fontFamily || (isOffice ? "'Inter', sans-serif" : "'Courier New', Courier, monospace")}; 
-              font-weight: ${ticketConfig.isBold ? 'bold' : 'normal'};
-              width: ${width}; 
-              min-height: ${isOffice ? '297mm' : 'auto'};
-              padding: ${padding}; 
-              margin: 0 auto; 
-              color: #000; 
-              background: white;
+            *, *::before, *::after { box-sizing: border-box; }
+            html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+            body {
+              font-family: ${m.fontFamily};
+              font-weight: ${m.fontWeight};
+              width: 100%;
+              max-width: ${m.maxWidth};
+              padding: ${m.padding};
+              font-size: ${m.fontSize};
+              line-height: 1.35;
+              overflow-wrap: anywhere;
             }
-            .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 15px; margin-bottom: 15px; }
-            .logo { max-width: ${isOffice ? '60mm' : '40mm'}; margin-bottom: 10px; }
-            .store-name { font-size: ${storeNameSize}; font-weight: bold; text-transform: uppercase; letter-spacing: -1px; }
-            .store-info { font-size: ${subFontSize}; line-height: 1.4; color: #333; }
-            .ticket-info { font-size: ${fontSize}; margin: 15px 0; border-bottom: 1px dashed #ccc; padding-bottom: 10px; }
-            .items { font-size: ${fontSize}; width: 100%; border-collapse: collapse; margin: 15px 0; }
-            .items th { 
-              text-align: left; 
-              border-bottom: 2px solid #000; 
-              padding: 8px 0; 
+            .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 10px; }
+            .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 6px; }
+            .store-name { font-size: ${m.storeNameSize}; font-weight: bold; text-transform: uppercase; letter-spacing: -0.5px; }
+            .store-info { font-size: ${m.subFontSize}; line-height: 1.35; color: #222; }
+            .ticket-info { font-size: ${m.fontSize}; margin: 10px 0; border-bottom: 1px dashed #666; padding-bottom: 8px; }
+            .items { font-size: ${m.fontSize}; width: 100%; border-collapse: collapse; margin: 10px 0; }
+            .items th {
+              text-align: left;
+              border-bottom: 2px solid #000;
+              padding: 5px 2px;
               text-transform: uppercase;
               font-weight: 900;
+              font-size: ${m.subFontSize};
             }
-            .items td { padding: 8px 0; border-bottom: 1px solid #eee; vertical-align: top; }
-            .totals { 
-              margin-top: 15px; 
-              font-size: ${totalsSize}; 
-              font-weight: bold; 
-              border-top: 2px solid #000; 
+            .items td { padding: 5px 2px; border-bottom: 1px solid #ddd; vertical-align: top; }
+            .totals {
+              margin-top: 10px;
+              font-size: ${m.totalsSize};
+              font-weight: bold;
+              border-top: 2px solid #000;
+              padding-top: 8px;
+              break-inside: avoid;
+              page-break-inside: avoid;
+            }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 3px 0; }
+            .row span:last-child { flex-shrink: 0; white-space: nowrap; text-align: right; }
+            .footer {
+              border-top: 1px dashed #000;
               padding-top: 10px;
+              margin-top: 16px;
+              text-align: center;
+              font-size: ${m.isOffice ? '12px' : '10px'};
+              color: #444;
+              break-inside: avoid;
+              page-break-inside: avoid;
             }
-            .row { display: flex; justify-content: space-between; margin: 4px 0; }
-            .footer { 
-              border-top: 1px dashed #000; 
-              padding-top: 15px; 
-              margin-top: 30px; 
-              text-align: center; 
-              font-size: ${isOffice ? '12px' : '10px'}; 
-              color: #666;
-            }
-            .office-header { display: ${isOffice ? 'flex' : 'none'}; justify-content: space-between; align-items: flex-start; margin-bottom: 30px; }
+            .office-header { display: ${m.isOffice ? 'flex' : 'none'}; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             @media print {
-              @page { margin: ${isOffice ? '10mm' : '0'}; }
-              body { margin: 0 auto; -webkit-print-color-adjust: exact; }
+              ${m.pageRule}
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             }
           </style>
         </head>
         <body>
-          ${isOffice ? `
+          ${m.isOffice ? `
           <div class="office-header">
             <div style="text-align: left">
-              ${ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
+              ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
             </div>
             <div style="text-align: right">
-              <h1 style="margin: 0; font-size: 32px; color: #eee; text-transform: uppercase;">FACTURA</h1>
-              <div style="font-weight: bold;">#${sale.id.toString().slice(-8)}</div>
-              <div>${new Date(sale.date).toLocaleDateString()}</div>
+              <h1 style="margin: 0; font-size: 28px; color: #999; text-transform: uppercase;">FACTURA</h1>
+              <div style="font-weight: bold;">#${saleIdShort}</div>
+              <div>${formatPrintDate(sale.date)}</div>
             </div>
           </div>
           ` : ''}
 
-          <div class="header" style="${isOffice ? 'text-align: left; border-bottom: none; padding-bottom: 0;' : ''}">
-            ${!isOffice && ticketConfig.showLogo && ticketConfig.logo ? `<img src="${ticketConfig.logo}" class="logo" />` : ''}
-            <div class="store-name">${ticketConfig.storeName}</div>
+          <div class="header" style="${m.isOffice ? 'text-align: left; border-bottom: none; padding-bottom: 0;' : ''}">
+            ${!m.isOffice && ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+            <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
             <div class="store-info">
-              ${ticketConfig.address}<br>
-              Tel: ${ticketConfig.phone}<br>
-              ${ticketConfig.rnc ? `RNC: ${ticketConfig.rnc}<br>` : ''}
-              ${ticketConfig.website ? ticketConfig.website : ''}
+              ${ticketConfig?.address ? `${escapeHtml(ticketConfig.address)}<br>` : ''}
+              ${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}<br>` : ''}
+              ${ticketConfig?.rnc ? `RNC: ${escapeHtml(ticketConfig.rnc)}<br>` : ''}
+              ${ticketConfig?.website ? escapeHtml(ticketConfig.website) : ''}
             </div>
           </div>
 
           <div class="ticket-info">
-            <div class="row"><span>FECHA:</span> <span>${new Date(sale.date).toLocaleString()}</span></div>
-            <div class="row"><span>TICKET:</span> <span>#${sale.id.toString().slice(-8)}</span></div>
-            <div class="row"><span>CAJERO:</span> <span>${sale.cashier}</span></div>
-            ${sale.customerId ? `<div class="row"><span>CLIENTE:</span> <span>${customersList.find(c => c.id === sale.customerId)?.name || 'Cliente'}</span></div>` : ''}
-            <div class="row"><span>METODO PAGO:</span> <span style="text-transform: uppercase;">${sale.paymentMethod}</span></div>
-            ${sale.employeeName ? `<div class="row"><span>EMPLEADO:</span> <span>${sale.employeeName}</span></div>` : ''}
-            ${sale.status !== 'completada' ? `<div class="row" style="color: red; font-weight: bold; border: 2px solid red; padding: 4px; text-align: center; margin: 10px 0; text-transform: uppercase; display: block; font-size: 1.2em;">ESTADO: ${sale.status}</div>` : ''}
+            <div class="row"><span>FECHA:</span> <span>${formatPrintDateTime(sale.date)}</span></div>
+            <div class="row"><span>TICKET:</span> <span>#${saleIdShort}</span></div>
+            <div class="row"><span>CAJERO:</span> <span>${escapeHtml(cashierName)}</span></div>
+            ${customerName ? `<div class="row"><span>CLIENTE:</span> <span>${escapeHtml(customerName)}</span></div>` : ''}
+            <div class="row"><span>MÉTODO PAGO:</span> <span style="text-transform: uppercase;">${escapeHtml(sale.paymentMethod || sale.method || 'efectivo')}</span></div>
+            ${sale.employeeName ? `<div class="row"><span>EMPLEADO:</span> <span>${escapeHtml(sale.employeeName)}</span></div>` : ''}
+            ${sale.status && sale.status !== 'completada' ? `<div style="color: #b91c1c; font-weight: bold; border: 2px solid #b91c1c; padding: 4px; text-align: center; margin: 8px 0; text-transform: uppercase; font-size: 1.1em;">ESTADO: ${escapeHtml(sale.status)}</div>` : ''}
           </div>
+
+          ${sale.note ? `
+          <div style="border-bottom: 1px dashed #666; padding-bottom: 6px; margin-bottom: 8px; font-size: ${m.subFontSize};">
+            <strong>NOTA:</strong> <span style="white-space: pre-wrap;">${escapeHtml(sale.note)}</span>
+          </div>
+          ` : ''}
 
           <table class="items">
             <thead>
               <tr>
-                <th style="width: 60%">DESCRIPCIÓN</th>
-                <th style="width: 15%; text-align: center;">CANT</th>
-                <th style="width: 25%; text-align: right;">TOTAL</th>
+                <th>DESCRIPCIÓN</th>
+                <th style="text-align: center; white-space: nowrap;">CANT</th>
+                <th style="text-align: right; white-space: nowrap;">TOTAL</th>
               </tr>
             </thead>
             <tbody>
-              ${sale.items.map((item: any) => `
-                <tr>
-                  <td>
-                    <div style="font-weight: bold;">${item.name}</div>
-                    ${isOffice ? `<div style="font-size: 11px; color: #666;">Precio Unit: $${item.price.toFixed(2)}</div>` : ''}
-                  </td>
-                  <td style="text-align: center;">${item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity}</td>
-                  <td style="text-align: right;">$${(item.price * item.quantity).toFixed(2)}</td>
-                </tr>
-              `).join('')}
+              ${saleItems.map((item: any) => {
+                const qty = Number(item.quantity || 0);
+                const price = Number(item.price || 0);
+                const qtyLabel = qty.toString().includes('.') ? qty.toFixed(3) : qty.toString();
+                return `
+                  <tr>
+                    <td>
+                      <div style="font-weight: bold;">${escapeHtml(item.name || 'Producto')}</div>
+                      ${m.isOffice ? `<div style="font-size: 11px; color: #555;">Precio Unit: $${price.toFixed(2)}</div>` : ''}
+                    </td>
+                    <td style="text-align: center; white-space: nowrap;">${qtyLabel}</td>
+                    <td style="text-align: right; white-space: nowrap;">$${(price * qty).toFixed(2)}</td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
 
           <div class="totals">
-            <div class="row"><span>SUBTOTAL:</span> <span>$${sale.subtotal.toFixed(2)}</span></div>
-            ${sale.discount > 0 ? `<div class="row" style="color: #d32f2f;"><span>DESCUENTO:</span> <span>-$${sale.discount.toFixed(2)}</span></div>` : ''}
-            ${sale.itbis > 0 ? `<div class="row"><span>ITBIS (18%):</span> <span>$${sale.itbis.toFixed(2)}</span></div>` : ''}
-            ${sale.tipAmount > 0 ? `<div class="row" style="color: #2e7d32;"><span>PROPINA:</span> <span>$${sale.tipAmount.toFixed(2)}</span></div>` : ''}
-            <div class="row" style="font-size: ${isOffice ? '24px' : '18px'}; margin-top: 10px; border-top: 1px solid #000; padding-top: 10px;">
-              <span>TOTAL DOP:</span> <span>$${sale.total.toFixed(2)}</span>
+            <div class="row"><span>SUBTOTAL:</span> <span>$${saleSubtotal.toFixed(2)}</span></div>
+            ${saleDiscount > 0 ? `<div class="row" style="color: #b91c1c;"><span>DESCUENTO:</span> <span>-$${saleDiscount.toFixed(2)}</span></div>` : ''}
+            ${saleItbis > 0 ? `<div class="row"><span>ITBIS (18%):</span> <span>$${saleItbis.toFixed(2)}</span></div>` : ''}
+            ${saleTip > 0 ? `<div class="row" style="color: #15803d;"><span>PROPINA:</span> <span>$${saleTip.toFixed(2)}</span></div>` : ''}
+            <div class="row" style="font-size: ${m.isOffice ? '20px' : (m.is58 ? '14px' : '16px')}; margin-top: 8px; border-top: 1px solid #000; padding-top: 8px;">
+              <span>TOTAL DOP:</span> <span>$${saleTotal.toFixed(2)}</span>
             </div>
             
-            ${sale.paymentMethod === 'dolares' ? `
-              <div class="row" style="color: #666; font-size: ${isOffice ? '13px' : '11px'}; margin-top: 10px;"><span>EQUIVALENTE USD (Tasa: ${sale.usdInfo.rate.toFixed(2)}):</span> <span>$${(sale.total / sale.usdInfo.rate).toFixed(2)}</span></div>
-              <div class="row" style="color: #666; font-size: ${isOffice ? '13px' : '11px'};"><span>RECIBIDO USD:</span> <span>$${sale.usdInfo.received.toFixed(2)}</span></div>
-              <div class="row" style="color: #666; font-size: ${isOffice ? '13px' : '11px'};"><span>CAMBIO DOP:</span> <span>$${sale.usdInfo.changeDop.toFixed(2)}</span></div>
+            ${sale.paymentMethod === 'dolares' && sale.usdInfo ? `
+              <div class="row" style="color: #444; font-size: ${m.subFontSize}; margin-top: 8px;"><span>EQUIV. USD (Tasa: ${Number(sale.usdInfo.rate || 1).toFixed(2)}):</span> <span>$${(saleTotal / (Number(sale.usdInfo.rate) || 1)).toFixed(2)}</span></div>
+              <div class="row" style="color: #444; font-size: ${m.subFontSize};"><span>RECIBIDO USD:</span> <span>$${Number(sale.usdInfo.received || 0).toFixed(2)}</span></div>
+              <div class="row" style="color: #444; font-size: ${m.subFontSize};"><span>CAMBIO DOP:</span> <span>$${Number(sale.usdInfo.changeDop || 0).toFixed(2)}</span></div>
             ` : ''}
           </div>
 
           <div class="footer">
-            <p style="font-weight: bold; margin-bottom: 5px;">${ticketConfig.message}</p>
-            <p>¡GRACIAS POR PREFERIRNOS! - YG FACTURACIÓN v2.0</p>
+            <p style="font-weight: bold; margin: 0 0 4px;">${escapeHtml(ticketConfig?.message || '¡Gracias por su compra!')}</p>
+            <p style="margin: 0;">¡GRACIAS POR PREFERIRNOS! - YG FACTURACIÓN v2.0</p>
           </div>
         </body>
       </html>
@@ -4477,7 +5374,7 @@ export default function App() {
       doc.setFont('helvetica', 'bold');
       doc.text('CAJERO:', 120, y + 12);
       doc.setFont('helvetica', 'normal');
-      doc.text(sale.cashier || 'Atención General', 155, y + 12);
+      doc.text(sale.cashier || currentUser?.name || currentUser?.username || 'Cajero', 155, y + 12);
 
       if (sale.employeeName) {
         doc.setFont('helvetica', 'bold');
@@ -4603,17 +5500,200 @@ export default function App() {
       return;
     }
 
-    // Un documento casi vacío que dispara el comando de impresión.
+    // Un documento mínimo que dispara el comando de impresión.
     // La mayoría de los drivers están configurados para abrir la gaveta al inicio o fin del trabajo.
     const html = `
+      <!DOCTYPE html>
       <html>
-        <body style="margin:0; padding:0; display:flex; align-items:center; justify-content:center; height:10mm; width:30mm;">
-          <div style="font-size: 8px; font-family: monospace;">OPEN_DRAWER</div>
-        </body>
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            @page { size: auto; margin: 0; }
+            body { margin: 0; padding: 0; font-size: 8px; font-family: monospace; color: #fff; }
+          </style>
+        </head>
+        <body>OPEN_DRAWER</body>
       </html>
     `;
     printHTML(html);
     showMessage('Abriendo gaveta...', 'success');
+  };
+
+  const handlePrintSalesReport = () => {
+    const filteredSales = salesHistory
+      .filter((sale: any) => {
+        const saleDate = (sale.date || '').split('T')[0];
+        const dateMatch = saleDate >= salesStartDate && saleDate <= salesEndDate;
+        if (!dateMatch) return false;
+        if (!selectedProductFilterId) return true;
+        return Array.isArray(sale.items) && sale.items.some((i: any) => i.id?.toString() === selectedProductFilterId.toString());
+      })
+      .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    if (filteredSales.length === 0) {
+      showMessage('No hay ventas con los filtros seleccionados en este periodo', 'info');
+      return;
+    }
+
+    const totalSum = filteredSales.reduce((acc: number, s: any) => acc + Number(s.total || 0), 0);
+    const activeFilteredProduct = productsList.find(p => p.id?.toString() === selectedProductFilterId.toString());
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Reporte de Ventas - ${escapeHtml(salesStartDate)} a ${escapeHtml(salesEndDate)}</title>
+          <style>
+            *, *::before, *::after { box-sizing: border-box; }
+            body { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; width: 100%; max-width: 190mm; margin: 0 auto; padding: 0; color: #111; font-size: 12px; }
+            .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 14px; }
+            .store-name { font-size: 20px; font-weight: 900; text-transform: uppercase; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+            th { text-align: left; border-bottom: 2px solid #000; padding: 6px 4px; font-size: 10px; text-transform: uppercase; }
+            td { padding: 6px 4px; border-bottom: 1px solid #e5e7eb; font-size: 11px; vertical-align: top; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
+            .summary { margin-top: 14px; border-top: 2px solid #000; padding-top: 8px; display: flex; justify-content: space-between; font-size: 14px; font-weight: 900; break-inside: avoid; }
+            @media print {
+              @page { size: auto; margin: 10mm; }
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
+              <div style="font-size: 11px; color: #444;">${escapeHtml(ticketConfig?.address || '')}</div>
+              <div style="font-size: 11px; color: #444;">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
+            </div>
+            <div style="text-align: right;">
+              <div style="font-size: 16px; font-weight: 900;">REPORTE DE VENTAS</div>
+              <div>Del ${escapeHtml(salesStartDate)} al ${escapeHtml(salesEndDate)}</div>
+              ${activeFilteredProduct ? `<div>Producto: ${escapeHtml(activeFilteredProduct.name)}</div>` : ''}
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Fecha</th>
+                <th>Productos</th>
+                <th>Cliente</th>
+                <th>Método</th>
+                <th style="text-align: right;">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredSales.map((s: any) => {
+                const cust = customersList.find(c => c.id === s.customerId)?.name || 'Mostrador';
+                const itemsText = (Array.isArray(s.items) ? s.items : []).map((i: any) => `${escapeHtml(i.name)} (x${Number(i.quantity || 0)})`).join(', ');
+                return `
+                  <tr>
+                    <td style="white-space: nowrap;">#${escapeHtml((s.id ?? '').toString().slice(-6))}</td>
+                    <td style="white-space: nowrap;">${formatPrintDateTime(s.date)}</td>
+                    <td>${itemsText}</td>
+                    <td>${escapeHtml(cust)}</td>
+                    <td style="text-transform: uppercase; white-space: nowrap;">${escapeHtml(s.paymentMethod || s.method || 'efectivo')}</td>
+                    <td style="text-align: right; font-weight: bold; white-space: nowrap;">$${Number(s.total || 0).toFixed(2)}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+          <div class="summary">
+            <span>TOTAL DE VENTAS (${filteredSales.length})</span>
+            <span>$${totalSum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+          </div>
+        </body>
+      </html>
+    `;
+    printHTML(html);
+  };
+
+  const handlePrintInventoryReport = () => {
+    const filteredProducts = productsList.filter(p =>
+      !searchTerm || (p.name || '').toLowerCase().includes(searchTerm.toLowerCase()) || (p.id ?? '').toString().includes(searchTerm)
+    );
+    const totalUnits = filteredProducts.reduce((acc, p) => acc + Number(p.stock || 0), 0);
+    const totalInvestment = filteredProducts.reduce((acc, p) => acc + (Number(p.stock || 0) * Number(p.costPrice || 0)), 0);
+    const totalRetail = filteredProducts.reduce((acc, p) => acc + (Number(p.stock || 0) * Number(p.price || 0)), 0);
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>Reporte de Inventario - ${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</title>
+          <style>
+            *, *::before, *::after { box-sizing: border-box; }
+            body { font-family: 'Inter', 'Segoe UI', Arial, sans-serif; width: 100%; max-width: 190mm; margin: 0 auto; padding: 0; color: #111; font-size: 11px; }
+            .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 12px; }
+            .store-name { font-size: 20px; font-weight: 900; text-transform: uppercase; }
+            .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+            .stat-box { border: 1px solid #d1d5db; padding: 6px 8px; border-radius: 6px; }
+            .stat-label { font-size: 9px; text-transform: uppercase; color: #6b7280; font-weight: bold; }
+            .stat-val { font-size: 14px; font-weight: 900; }
+            table { width: 100%; border-collapse: collapse; }
+            th { text-align: left; border-bottom: 2px solid #000; padding: 6px 4px; font-size: 10px; text-transform: uppercase; }
+            td { padding: 5px 4px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
+            @media print {
+              @page { size: auto; margin: 10mm; }
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
+              <div style="color: #444;">${escapeHtml(ticketConfig?.address || '')}</div>
+            </div>
+            <div style="text-align: right;">
+              <div style="font-size: 16px; font-weight: 900;">CONTROL DE INVENTARIO</div>
+              <div>Fecha: ${new Date().toLocaleString()}</div>
+            </div>
+          </div>
+          <div class="stats">
+            <div class="stat-box"><div class="stat-label">Productos</div><div class="stat-val">${filteredProducts.length}</div></div>
+            <div class="stat-box"><div class="stat-label">Unidades en Stock</div><div class="stat-val">${totalUnits.toLocaleString()}</div></div>
+            <div class="stat-box"><div class="stat-label">Inversión / Valor Venta</div><div class="stat-val">$${totalInvestment.toLocaleString(undefined, { minimumFractionDigits: 2 })} / $${totalRetail.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div></div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Descripción</th>
+                <th>Depto.</th>
+                <th style="text-align: right;">Costo</th>
+                <th style="text-align: right;">Venta</th>
+                <th style="text-align: center;">Stock</th>
+                <th style="text-align: right;">Valor</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredProducts.map(p => {
+                const stock = Number(p.stock || 0);
+                const cost = Number(p.costPrice || 0);
+                const price = Number(p.price || 0);
+                return `
+                  <tr>
+                    <td style="white-space: nowrap;">#${escapeHtml(p.barcode || p.id)}</td>
+                    <td>${escapeHtml(p.name || p.description || 'Producto')}</td>
+                    <td>${escapeHtml(p.category || p.department || 'General')}</td>
+                    <td style="text-align: right; white-space: nowrap;">$${cost.toFixed(2)}</td>
+                    <td style="text-align: right; white-space: nowrap;">$${price.toFixed(2)}</td>
+                    <td style="text-align: center; white-space: nowrap; font-weight: bold;">${stock}</td>
+                    <td style="text-align: right; white-space: nowrap; font-weight: bold;">$${(stock * price).toFixed(2)}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    printHTML(html);
   };
 
   // Keyboard Shortcuts Support
@@ -4656,54 +5736,80 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isCheckoutOpen, showNoteDialog, showCommonProductDialog, currentView, cart.length, total]);
 
-  const saveProduct = () => {
-    // Validation: Check for duplicate barcode in 'nuevo' mode
+  const saveProduct = (): boolean => {
+    if (isSavingProductRef.current) return false;
+
+    const cleanBarcode = (productForm.barcode || '').toString().trim();
+    const cleanDescription = (productForm.description || '').toString().trim();
+    const cleanSellPrice = Number(productForm.sellPrice);
+
+    if (!cleanDescription) {
+      setProductError('(debe ingresar un nombre o descripción)');
+      setTimeout(() => setProductError(null), 3000);
+      return false;
+    }
+
+    if (!Number.isFinite(cleanSellPrice) || cleanSellPrice < 0) {
+      setProductError('(el precio de venta no es válido)');
+      setTimeout(() => setProductError(null), 3000);
+      return false;
+    }
+
+    // Check duplicate barcode across ALL existing products (and prevent empty-barcode exact-name double saves)
     if (productMode === 'nuevo') {
-      const exists = productsList.some(p => p.id.toString() === productForm.barcode);
-      if (exists) {
+      const duplicateBarcode = cleanBarcode
+        ? productsList.some(p =>
+            (p.barcode || '').toString().trim().toLowerCase() === cleanBarcode.toLowerCase() ||
+            String(p.id) === cleanBarcode
+          )
+        : productsList.some(p =>
+            (p.name || p.description || '').toString().trim().toLowerCase() === cleanDescription.toLowerCase() &&
+            !(p.barcode || '').toString().trim()
+          );
+
+      if (duplicateBarcode) {
         setProductError('(código asignado a otro producto)');
         setTimeout(() => setProductError(null), 3000);
-        return;
+        return false;
+      }
+    } else if (cleanBarcode) {
+      const conflictOther = productsList.some(p =>
+        String(p.id) !== String(editingProductId) &&
+        ((p.barcode || '').toString().trim().toLowerCase() === cleanBarcode.toLowerCase() ||
+          String(p.id) === cleanBarcode)
+      );
+      if (conflictOther) {
+        setProductError('(código asignado a otro producto)');
+        setTimeout(() => setProductError(null), 3000);
+        return false;
       }
     }
 
-    // Simulate saving
-    if (productMode === 'nuevo') {
-      const assignedDept = productForm.department || 'Sin Departamento';
-      const newProduct = {
-        ...productForm,
-        id: parseInt(productForm.barcode) || Math.floor(Math.random() * 10000),
-        name: productForm.description,
-        price: productForm.sellPrice,
-        category: assignedDept,
-        department: assignedDept,
-        stock: productForm.currentStock
-      };
-      setProductsList(prev => [...prev, newProduct]);
-      cloudSync.saveProduct(newProduct);
-    } else {
-      const assignedDept = productForm.department || 'Sin Departamento';
-      const updatedProduct = { 
-        ...productsList.find(p => p.id === editingProductId), 
-        ...productForm,
-        name: productForm.description, 
-        price: productForm.sellPrice, 
-        category: assignedDept, 
-        department: assignedDept,
-        stock: productForm.currentStock 
-      };
-      setProductsList(prev => prev.map(p => 
-        p.id === editingProductId ? updatedProduct : p
-      ));
-      cloudSync.saveProduct(updatedProduct);
-      setEditingProductId(null);
-    }
+    isSavingProductRef.current = true;
+    try {
+      const assignedDept = (productForm.department || 'Sin Departamento').trim() || 'Sin Departamento';
+      const stockNum = Number.isFinite(Number(productForm.currentStock)) ? Number(productForm.currentStock) : 0;
 
-    setProductSuccess(true);
-    setTimeout(() => {
-      setProductSuccess(false);
-      // Reset form after saving if in 'nuevo' mode
       if (productMode === 'nuevo') {
+        const newId = generateUniqueProductId(productsList);
+        const finalBarcode = cleanBarcode || String(newId);
+        const newProduct = {
+          ...productForm,
+          id: newId,
+          barcode: finalBarcode,
+          description: cleanDescription,
+          name: cleanDescription,
+          sellPrice: cleanSellPrice,
+          price: cleanSellPrice,
+          category: assignedDept,
+          department: assignedDept,
+          stock: stockNum,
+          currentStock: stockNum
+        };
+        setProductsList(prev => deduplicateProducts([...prev, newProduct]));
+        cloudSync.saveProduct(newProduct);
+
+        // Reset form immediately so double-clicking or double-Enter cannot create duplicates
         setProductForm({
           barcode: '',
           description: '',
@@ -4717,8 +5823,40 @@ export default function App() {
           minStock: 0,
           image: null
         });
+      } else {
+        const existingTarget = productsList.find(p => String(p.id) === String(editingProductId));
+        const resolvedId = existingTarget?.id ?? editingProductId ?? generateUniqueProductId(productsList);
+        const updatedProduct = {
+          ...existingTarget,
+          ...productForm,
+          id: resolvedId,
+          barcode: cleanBarcode || existingTarget?.barcode || String(resolvedId),
+          description: cleanDescription,
+          name: cleanDescription,
+          sellPrice: cleanSellPrice,
+          price: cleanSellPrice,
+          category: assignedDept,
+          department: assignedDept,
+          stock: stockNum,
+          currentStock: stockNum
+        };
+        setProductsList(prev => deduplicateProducts(prev.map(p =>
+          String(p.id) === String(editingProductId) ? updatedProduct : p
+        )));
+        cloudSync.saveProduct(updatedProduct);
+        setEditingProductId(null);
       }
-    }, 2000);
+
+      setProductSuccess(true);
+      setTimeout(() => {
+        setProductSuccess(false);
+      }, 2000);
+      return true;
+    } finally {
+      setTimeout(() => {
+        isSavingProductRef.current = false;
+      }, 300);
+    }
   };
 
   return (
@@ -5018,7 +6156,7 @@ export default function App() {
         {isDemoMode && (
           <div className="bg-yellow-400 py-1.5 px-4 text-center font-black text-[10px] uppercase tracking-[0.2em] text-red-700 flex items-center justify-center gap-4 border-b-2 border-red-800">
             <Zap size={12} className="animate-pulse" />
-            SISTEMA EN MODO DEMO - Y.G FACTURACIÓN
+            SISTEMA EN MODO DEMO - Y.G
             {(() => {
               const start = localStorage.getItem('yg_demo_start_date');
               if (!start) return null;
@@ -5034,7 +6172,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-2 flex justify-between items-center gap-2 overflow-hidden">
+        <div className="w-full max-w-[1800px] mx-auto px-2 sm:px-4 lg:px-6 py-2 flex justify-between items-center gap-2 overflow-visible">
           <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             <button
               onClick={() => setIsMobileMenuOpen(true)}
@@ -5048,13 +6186,6 @@ export default function App() {
                 <ShoppingCart className="text-red-700" size={24} />
               </div>
               <h1 className="text-lg sm:text-2xl xl:text-3xl font-black text-white tracking-tighter italic mr-1 sm:mr-3 shrink-0">Y.G</h1>
-
-              {/* Brand and Logo */}
-              <div className="flex items-center gap-2">
-                <span className="hidden md:inline-block text-[11px] font-black text-yellow-300 uppercase tracking-widest bg-red-800/60 px-2.5 py-1 rounded-lg border border-red-600/40">
-                  FACTURACIÓN
-                </span>
-              </div>
 
               {currentView !== 'ventas' && (
                 <button
@@ -5076,14 +6207,14 @@ export default function App() {
             
             <div className="hidden xl:flex items-center gap-1 xl:gap-2">
               {[
-                { id: 'ventas', label: 'VENTAS', icon: ShoppingCart },
-                { id: 'cotizaciones', label: 'COTIZACIONES', icon: FileText },
-                { id: 'inventario', label: 'INVENTARIO', icon: ClipboardList, p: 'canManageInventory' },
-                { id: 'productos', label: 'PRODUCTOS', icon: Tag, p: 'canManageProducts' },
-                { id: 'clientes', label: 'CLIENTES', icon: Users, p: 'canManageCustomers' },
-                { id: 'financiamiento', label: 'FINANZAS', icon: CreditCard, p: 'canViewFinances' },
-                { id: 'corte', label: 'CORTE', icon: Calculator, p: 'canPerformCorte' },
-                { id: 'config', label: 'CONFIG', icon: Settings, p: 'canManageSettings' },
+                { id: 'ventas', label: t.navVentas, icon: ShoppingCart },
+                { id: 'cotizaciones', label: t.navCotizaciones, icon: FileText },
+                { id: 'inventario', label: t.navInventario, icon: ClipboardList, p: 'canManageInventory' },
+                { id: 'productos', label: t.navProductos, icon: Tag, p: 'canManageProducts' },
+                { id: 'clientes', label: t.navClientes, icon: Users, p: 'canManageCustomers' },
+                { id: 'financiamiento', label: t.navFinanzas, icon: CreditCard, p: 'canViewFinances' },
+                { id: 'corte', label: t.navCorte, icon: Calculator, p: 'canPerformCorte' },
+                { id: 'config', label: t.navConfig, icon: Settings, p: 'canManageSettings' },
               ].filter(tab => !tab.p || currentUser?.role === 'admin' || (currentUser?.permissions as any)?.[tab.p]).map((tab) => (
                 <button
                   key={tab.id}
@@ -5103,7 +6234,7 @@ export default function App() {
           
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <div className="hidden lg:block text-right">
-              <p className="text-[9px] font-black text-red-300 uppercase tracking-widest leading-none">Cajero en Turno</p>
+              <p className="text-[9px] font-black text-red-300 uppercase tracking-widest leading-none">{t.currentUser}</p>
               <p className="text-xs font-black text-white hover:text-yellow-400 cursor-pointer transition-colors uppercase italic truncate max-w-[120px]" onClick={handleSwitchUser}>{currentUser?.name || 'Administrador'}</p>
             </div>
             
@@ -5111,14 +6242,14 @@ export default function App() {
               <button 
                 onClick={handleSwitchUser}
                 className="w-9 h-9 sm:w-10 sm:h-10 bg-blue-500 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-blue-400 transition-all group"
-                title="Cambiar Usuario"
+                title={t.switchUser}
               >
                 <Users className="text-white group-hover:scale-110 transition-transform" size={18} />
               </button>
               <button 
                 onClick={handleLogout}
                 className="w-9 h-9 sm:w-10 sm:h-10 bg-yellow-400 rounded-xl flex items-center justify-center shadow-lg border-2 border-red-800 hover:bg-yellow-300 transition-all group"
-                title="Cerrar Sesión / Salir"
+                title={t.logout}
               >
                 <LogOut className="text-red-700 group-hover:scale-110 transition-transform" size={18} />
               </button>
@@ -5180,14 +6311,14 @@ export default function App() {
 
               <div className="flex-1 overflow-y-auto p-4 space-y-2 no-scrollbar">
                 {[
-                  { id: 'ventas', label: 'VENTAS', icon: ShoppingCart },
-                  { id: 'cotizaciones', label: 'COTIZACIONES', icon: FileText },
-                  { id: 'inventario', label: 'INVENTARIO', icon: ClipboardList, p: 'canManageInventory' },
-                  { id: 'productos', label: 'PRODUCTOS', icon: Tag, p: 'canManageProducts' },
-                  { id: 'clientes', label: 'CLIENTES', icon: Users, p: 'canManageCustomers' },
-                  { id: 'financiamiento', label: 'FINANZAS', icon: CreditCard, p: 'canViewFinances' },
-                  { id: 'corte', label: 'CORTE', icon: Calculator, p: 'canPerformCorte' },
-                  { id: 'config', label: 'CONFIG', icon: Settings, p: 'canManageSettings' },
+                  { id: 'ventas', label: t.navVentas, icon: ShoppingCart },
+                  { id: 'cotizaciones', label: t.navCotizaciones, icon: FileText },
+                  { id: 'inventario', label: t.navInventario, icon: ClipboardList, p: 'canManageInventory' },
+                  { id: 'productos', label: t.navProductos, icon: Tag, p: 'canManageProducts' },
+                  { id: 'clientes', label: t.navClientes, icon: Users, p: 'canManageCustomers' },
+                  { id: 'financiamiento', label: t.navFinanzas, icon: CreditCard, p: 'canViewFinances' },
+                  { id: 'corte', label: t.navCorte, icon: Calculator, p: 'canPerformCorte' },
+                  { id: 'config', label: t.navConfig, icon: Settings, p: 'canManageSettings' },
                 ].filter(tab => !tab.p || currentUser?.role === 'admin' || (currentUser?.permissions as any)?.[tab.p]).map((tab) => (
                   <button
                     key={tab.id}
@@ -5205,6 +6336,29 @@ export default function App() {
                     <span className="text-lg tracking-tight uppercase italic">{tab.label}</span>
                   </button>
                 ))}
+
+                {/* Selector de Idiomas en Menú Móvil */}
+                <div className="pt-4 border-t border-red-600/60 mt-4">
+                  <p className="text-[10px] font-black text-red-200 uppercase tracking-widest px-2 mb-2 flex items-center gap-1.5">
+                    <Globe size={14} /> {t.language}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {LANGUAGES.map((lang) => (
+                      <button
+                        key={lang.code}
+                        onClick={() => handleSetLanguage(lang.code)}
+                        className={`flex items-center gap-2 px-3 py-2.5 rounded-xl font-black text-xs transition-all ${
+                          currentLanguage === lang.code
+                            ? 'bg-yellow-400 text-red-800 shadow-md font-black'
+                            : 'bg-red-800/80 text-red-100 hover:bg-red-800'
+                        }`}
+                      >
+                        <span className="text-base">{lang.flag}</span>
+                        <span className="truncate">{lang.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="p-6 border-t border-red-600/50 bg-red-800/20">
@@ -5312,7 +6466,7 @@ export default function App() {
                         <Search className="text-yellow-500 mr-3" />
                         <div className="absolute right-12 top-1/2 -translate-y-1/2 hidden md:flex items-center gap-1 text-gray-300 pointer-events-none">
                           <Barcode size={16} />
-                          <span className="text-[10px] font-black uppercase tracking-tighter">Escáner Activo</span>
+                          <span className="text-[10px] font-black uppercase tracking-tighter">{t.scannerActive}</span>
                         </div>
                         <input 
                           ref={ventasSearchRef}
@@ -5326,11 +6480,14 @@ export default function App() {
                             setVentasDisplayMode('search'); 
                             setSelectedIndex(0);
                             
-                            const exactMatch = productsList.find(p => p.barcode === val || p.id.toString() === val);
-                            if (exactMatch && val.length >= 3) {
-                              addToCart(exactMatch);
-                              setSearchTerm('');
-                              showMessage('Producto agregado', 'success');
+                            const trimmedVal = val.trim();
+                            // Auto-add without Enter only for full 8+ digit barcodes so short codes/names can be searched normally
+                            if (trimmedVal.length >= 8) {
+                              const exactMatch = productsList.find(p => (p.barcode || '').toString().trim() === trimmedVal || String(p.id) === trimmedVal);
+                              if (exactMatch) {
+                                triggerSingleScanAdd(exactMatch, t.productAddedMsg);
+                                setSearchTerm('');
+                              }
                             }
                           }}
                           onKeyDown={(e) => {
@@ -5341,17 +6498,21 @@ export default function App() {
                               e.preventDefault();
                               setSelectedIndex(prev => (prev - 1 + (filteredProducts.length || 1)) % (filteredProducts.length || 1));
                             } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const trimmed = searchTerm.trim();
+                              if (!trimmed) return;
+
                               // Búsqueda directa por código de barras para mayor rapidez con escáner
-                              const exactMatch = productsList.find(p => p.barcode === searchTerm || p.id.toString() === searchTerm);
+                              const exactMatch = productsList.find(p => (p.barcode || '').toString().trim() === trimmed || String(p.id) === trimmed);
                               if (exactMatch) {
-                                addToCart(exactMatch);
+                                triggerSingleScanAdd(exactMatch, t.productAddedMsg);
                                 setSearchTerm('');
                                 setSelectedIndex(0);
                                 return;
                               }
 
                               if (filteredProducts[selectedIndex]) {
-                                addToCart(filteredProducts[selectedIndex]);
+                                triggerSingleScanAdd(filteredProducts[selectedIndex], t.productAddedMsg);
                                 setSearchTerm('');
                                 setSelectedIndex(0);
                               }
@@ -5360,7 +6521,7 @@ export default function App() {
                               setVentasDisplayMode('quick');
                             }
                           }}
-                          placeholder="Código, Nombre o Descripción..." 
+                          placeholder={t.searchPlaceholder}
                           className="w-full outline-none bg-transparent font-bold text-lg placeholder:text-gray-300" 
                         />
                         {searchTerm && (
@@ -5377,36 +6538,37 @@ export default function App() {
                             initial={{ opacity: 0, y: -10 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -10 }}
-                            className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-2xl border-2 border-yellow-400 z-[60] overflow-hidden max-h-[300px] overflow-y-auto custom-scrollbar"
+                            className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl shadow-2xl border-2 border-yellow-400 z-[60] overflow-hidden max-h-[280px] overflow-y-auto custom-scrollbar"
                           >
-                            {filteredProducts.map((product, index) => (
+                            {filteredProducts.slice(0, 25).map((product, index) => (
                               <button
-                                key={product.id}
+                                key={String(product.id)}
+                                onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => {
-                                  addToCart(product);
+                                  triggerSingleScanAdd(product);
                                   setSearchTerm('');
                                 }}
                                 onMouseEnter={() => setSelectedIndex(index)}
-                                className={`w-full p-4 flex items-center gap-4 transition-colors text-left border-b border-gray-50 last:border-0 ${
+                                className={`w-full px-3 py-2.5 flex items-center gap-3 transition-colors text-left border-b border-gray-50 last:border-0 ${
                                   selectedIndex === index ? 'bg-yellow-50 border-l-4 border-l-yellow-400' : ''
                                 }`}
                               >
-                                <div className="w-12 h-12 bg-gray-100 rounded-xl overflow-hidden flex-shrink-0">
+                                <div className="w-10 h-10 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
                                   {product.image ? (
                                     <img src={product.image} alt="" className="w-full h-full object-cover" />
                                   ) : (
                                     <div className="w-full h-full flex items-center justify-center text-gray-300">
-                                      <ImageIcon size={20} />
+                                      <ImageIcon size={18} />
                                     </div>
                                   )}
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <div className="flex justify-between items-start">
                                     <p className="font-black text-gray-800 uppercase text-xs truncate">{product.name}</p>
-                                    <p className="font-black text-green-600 ml-2">${product.price.toFixed(2)}</p>
+                                    <p className="font-black text-green-600 ml-2">${(Number(product.price) || 0).toFixed(2)}</p>
                                   </div>
                                   <div className="flex justify-between items-center text-[10px] font-bold text-gray-400 uppercase tracking-tighter">
-                                    <span>Stock: {product.stock}</span>
+                                    <span>{t.stock}: {product.stock}</span>
                                     <span>{product.barcode || product.id}</span>
                                   </div>
                                 </div>
@@ -5417,31 +6579,51 @@ export default function App() {
                       </AnimatePresence>
                     </div>
                     
-                    <div className="flex bg-white p-1 rounded-2xl border-2 border-yellow-200 shadow-sm">
+                    <div className="flex flex-wrap bg-white p-1 rounded-2xl border-2 border-yellow-200 shadow-sm gap-1">
+                      <button 
+                        onClick={() => {
+                          setQuickChargeForm({
+                            amount: '',
+                            concept: t.directChargeFreeAmount,
+                            paymentMethod: 'efectivo',
+                            receivedAmount: '',
+                            reference: '',
+                            bank: 'Banco Popular',
+                            printTicket: true
+                          });
+                          setShowQuickChargeDialog(true);
+                        }}
+                        className="px-3 sm:px-4 py-2 rounded-xl font-black transition-all flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm active:scale-95 cursor-pointer text-xs sm:text-sm"
+                        title={`${t.btnQuickCharge} (F4)`}
+                      >
+                        <Banknote size={18} className="animate-pulse" />
+                        <span className="tracking-tight">{t.btnQuickCharge}</span>
+                        <span className="hidden xl:inline text-[9px] bg-emerald-800/80 px-1.5 py-0.5 rounded text-emerald-100 font-mono">F4</span>
+                      </button>
                       <button 
                         onClick={() => setVentasDisplayMode('search')}
-                        className={`px-4 py-2 rounded-xl font-black transition-all flex items-center gap-2 ${ventasDisplayMode === 'search' ? 'bg-yellow-400 text-red-700 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+                        className={`px-3 sm:px-4 py-2 rounded-xl font-black transition-all flex items-center gap-1.5 text-xs sm:text-sm ${ventasDisplayMode === 'search' ? 'bg-yellow-400 text-red-700 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
                       >
-                        <Search size={20} /> BUSCAR
+                        <Search size={18} /> {t.btnSearch}
                       </button>
                       <button 
                         onClick={() => setVentasDisplayMode('quick')}
-                        className={`px-4 py-2 rounded-xl font-black transition-all flex items-center gap-2 ${ventasDisplayMode === 'quick' ? 'bg-yellow-400 text-red-700 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+                        className={`px-3 sm:px-4 py-2 rounded-xl font-black transition-all flex items-center gap-1.5 text-xs sm:text-sm ${ventasDisplayMode === 'quick' ? 'bg-yellow-400 text-red-700 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
                       >
-                        <LayoutGrid size={20} /> RÁPIDO
+                        <LayoutGrid size={18} /> {t.btnQuick}
                       </button>
                       <button 
                         onClick={() => setShowCommonProductDialog(true)}
-                        className="px-4 py-2 rounded-xl font-black transition-all flex items-center gap-2 text-gray-400 hover:text-red-600 hover:bg-red-50"
+                        className="px-3 sm:px-4 py-2 rounded-xl font-black transition-all flex items-center gap-1.5 text-xs sm:text-sm text-gray-400 hover:text-red-600 hover:bg-red-50"
                       >
-                        <FilePlus size={20} /> COMÚN
+                        <FilePlus size={18} /> {t.btnCommonProduct}
                       </button>
                       <button 
                         onClick={handleOpenDrawer}
-                        className="px-4 py-2 rounded-xl font-black transition-all flex items-center gap-2 text-gray-400 hover:text-green-600 hover:bg-green-50"
-                        title="Abrir Gaveta (F12)"
+                        className="px-3 sm:px-4 py-2 rounded-xl font-black transition-all flex items-center gap-1.5 text-xs sm:text-sm text-gray-400 hover:text-green-600 hover:bg-green-50"
+                        title={`${t.btnDrawer} (F12)`}
                       >
-                        <Archive size={20} /> GAVETA
+                        <Archive size={18} /> {t.btnDrawer}
                       </button>
                     </div>
                   </div>
@@ -5450,13 +6632,14 @@ export default function App() {
                   <div className="flex items-center gap-1.5 mb-4 overflow-x-auto pb-1.5 custom-scrollbar shrink-0">
                     <div className="flex items-center gap-1.5 bg-yellow-400/90 text-red-800 px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider shrink-0 shadow-xs">
                       <LayoutGrid size={14} />
-                      <span>DEPARTAMENTOS:</span>
+                      <span>{t.departmentsFilterTitle}</span>
                     </div>
                     {availableDepartments.map(dept => {
                       const isSelected = selectedDeptFilter.toLowerCase().trim() === dept.toLowerCase().trim();
                       const count = dept === 'Todos'
                         ? productsList.length
                         : productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim()).length;
+                      const deptLabel = dept === 'Todos' ? t.allFilter : dept;
                       return (
                         <button
                           key={dept}
@@ -5467,7 +6650,7 @@ export default function App() {
                               : 'bg-white text-gray-700 hover:bg-yellow-50 hover:text-red-700 border-2 border-gray-100 hover:border-yellow-300'
                           }`}
                         >
-                          <span>{dept}</span>
+                          <span>{deptLabel}</span>
                           <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
                             isSelected ? 'bg-white text-red-600' : 'bg-gray-100 text-gray-500'
                           }`}>
@@ -5484,22 +6667,21 @@ export default function App() {
                         const deptName = getProductDepartment(product);
                         const isSelectedInSearch = ventasDisplayMode === 'search' && selectedIndex === idx;
                         return (
-                          <motion.div 
-                            layout
-                            key={product.id}
+                          <div 
+                            key={String(product.id)}
                             onClick={() => {
-                              addToCart(product);
+                              triggerSingleScanAdd(product);
                               setSearchTerm('');
                             }}
-                            className={`bg-white rounded-xl shadow-xs border transition-all group overflow-hidden cursor-pointer flex flex-col hover:border-yellow-400 hover:shadow-md ${
+                            className={`pos-product-card min-w-0 w-full max-w-[220px] bg-white rounded-xl shadow-xs border transition-all group overflow-hidden cursor-pointer flex flex-col hover:border-yellow-400 hover:shadow-md ${
                               isSelectedInSearch
                               ? 'border-yellow-400 shadow-lg ring-2 ring-yellow-200 scale-[1.01]'
                               : 'border-gray-200/90'
                             }`}
                           >
-                            <div className="aspect-[4/3] bg-gray-50 relative overflow-hidden">
+                            <div className="pos-product-card-img w-full h-24 sm:h-28 max-h-28 shrink-0 bg-gray-50 relative overflow-hidden">
                               {product.image ? (
-                                <img src={product.image} alt={product.name} className="w-full h-full object-cover transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
+                                <img src={product.image} alt={product.name} className="w-full h-full max-h-28 object-cover block transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
                               ) : (
                                 <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 bg-gray-50">
                                   <ImageIcon size={28} strokeWidth={1.5} />
@@ -5516,7 +6698,7 @@ export default function App() {
                               {/* Alerta de Stock Bajo */}
                               <div className="absolute top-1.5 right-1.5 flex flex-col gap-1">
                                 {product.stock <= product.minStock && product.useInventory && (
-                                  <div className="bg-red-500 text-white p-1 rounded shadow-md" title="Stock Bajo">
+                                  <div className="bg-red-500 text-white p-1 rounded shadow-md" title={t.attentionLowStock}>
                                     <AlertTriangle size={12} />
                                   </div>
                                 )}
@@ -5524,13 +6706,13 @@ export default function App() {
 
                               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent p-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                                 <span className="text-white text-[9px] font-black uppercase tracking-widest flex items-center gap-1">
-                                  <Plus size={12} /> Agregar
+                                  <Plus size={12} /> {t.addProductHover}
                                 </span>
                               </div>
                             </div>
 
-                            <div className="p-1.5 sm:p-2 flex flex-col flex-1 justify-between bg-white">
-                              <div>
+                            <div className="p-1.5 sm:p-2 flex flex-col flex-1 justify-between bg-white min-w-0">
+                              <div className="min-w-0">
                                 <h4 className="font-black text-gray-800 text-[10px] sm:text-[11px] leading-tight truncate uppercase tracking-tight" title={product.name || product.description}>
                                   {product.name || product.description}
                                 </h4>
@@ -5542,12 +6724,12 @@ export default function App() {
                                 <span className="text-sm sm:text-base font-black text-green-600">${(Number(product.price) || 0).toFixed(2)}</span>
                                 <div className="text-right">
                                   <p className={`text-[8px] sm:text-[9px] font-black uppercase leading-none ${product.stock > product.minStock ? 'text-gray-400' : 'text-red-500'}`}>
-                                    {product.stock} {product.unit || 'und'}
+                                    {product.stock} {product.unit || t.unitUnd}
                                   </p>
                                 </div>
                               </div>
                             </div>
-                          </motion.div>
+                          </div>
                         );
                       };
 
@@ -5557,20 +6739,20 @@ export default function App() {
                           return (
                             <div className="py-20 flex flex-col items-center justify-center text-gray-400 opacity-60">
                               <Search size={54} className="mb-3 text-yellow-500" />
-                              <p className="font-black text-base uppercase">No se encontraron productos para "{searchTerm}"</p>
+                              <p className="font-black text-base uppercase">{t.noProductsFoundFor} "{searchTerm}"</p>
                               {selectedDeptFilter !== 'Todos' && (
                                 <button 
                                   onClick={() => setSelectedDeptFilter('Todos')}
                                   className="mt-3 text-xs font-black text-red-600 bg-red-50 px-3 py-1.5 rounded-xl uppercase tracking-wider hover:bg-red-100 transition-colors"
                                 >
-                                  Buscar en todos los departamentos
+                                  {t.searchInAllDepts}
                                 </button>
                               )}
                             </div>
                           );
                         }
                         return (
-                          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 pb-4">
+                          <div className="pos-product-grid grid w-full grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 pb-4 auto-rows-max">
                             {filteredProducts.map((p, idx) => renderPosCard(p, idx))}
                           </div>
                         );
@@ -5583,12 +6765,12 @@ export default function App() {
                           return (
                             <div className="py-16 flex flex-col items-center justify-center text-gray-400 opacity-60">
                               <LayoutGrid size={54} className="mb-3 text-yellow-500" />
-                              <p className="font-black text-base uppercase">No hay productos en el departamento "{selectedDeptFilter}"</p>
+                              <p className="font-black text-base uppercase">{t.noProductsInDept} "{selectedDeptFilter}"</p>
                               <button 
                                 onClick={() => setSelectedDeptFilter('Todos')}
                                 className="mt-3 text-xs font-black text-red-600 bg-red-50 px-4 py-2 rounded-xl uppercase tracking-wider hover:bg-red-100 transition-colors"
                               >
-                                Ver Todos los Departamentos
+                                {t.viewAllDepartmentsBtn}
                               </button>
                             </div>
                           );
@@ -5597,10 +6779,10 @@ export default function App() {
                           <div className="space-y-3 pb-4">
                             <div className="flex items-center justify-between bg-yellow-50 border border-yellow-200 px-3 py-2 rounded-xl">
                               <div className="flex items-center gap-2">
-                                <span className="bg-yellow-400 text-red-800 text-[10px] font-black px-2 py-0.5 rounded-lg uppercase">Departamento</span>
+                                <span className="bg-yellow-400 text-red-800 text-[10px] font-black px-2 py-0.5 rounded-lg uppercase">{t.departmentLabel}</span>
                                 <h4 className="font-black text-gray-800 text-sm uppercase">{selectedDeptFilter}</h4>
                                 <span className="bg-white text-red-600 text-[10px] font-black px-2 py-0.5 rounded-full border border-yellow-200">
-                                  {deptProducts.length} {deptProducts.length === 1 ? 'producto' : 'productos'}
+                                  {deptProducts.length} {deptProducts.length === 1 ? t.productCountSingular : t.productCountPlural}
                                 </span>
                               </div>
                               <button
@@ -5608,10 +6790,10 @@ export default function App() {
                                 className="text-[10px] font-black text-red-600 hover:text-red-700 bg-white border border-red-200 px-2.5 py-1 rounded-lg uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1 hover:bg-red-50"
                               >
                                 <ArrowLeft size={12} />
-                                <span>Ver todos los deptos</span>
+                                <span>{t.viewAllDepts}</span>
                               </button>
                             </div>
-                            <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5">
+                            <div className="pos-product-grid grid w-full grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 auto-rows-max">
                               {deptProducts.map((p) => renderPosCard(p))}
                             </div>
                           </div>
@@ -5626,7 +6808,7 @@ export default function App() {
                         return (
                           <div className="py-20 flex flex-col items-center justify-center text-gray-400 opacity-60">
                             <LayoutGrid size={54} className="mb-3 text-yellow-500" />
-                            <p className="font-black text-base uppercase">No hay productos registrados en el sistema</p>
+                            <p className="font-black text-base uppercase">{t.noProductsInSystem}</p>
                           </div>
                         );
                       }
@@ -5645,17 +6827,17 @@ export default function App() {
                                     </div>
                                     <h4 className="font-black text-gray-800 text-xs uppercase tracking-wider">{dept}</h4>
                                     <span className="bg-red-50 text-red-700 text-[10px] font-black px-2 py-0.5 rounded-full border border-red-100">
-                                      {deptProducts.length} {deptProducts.length === 1 ? 'producto' : 'productos'}
+                                      {deptProducts.length} {deptProducts.length === 1 ? t.productCountSingular : t.productCountPlural}
                                     </span>
                                   </div>
                                   <button 
                                     onClick={() => setSelectedDeptFilter(dept)}
                                     className="text-[10px] font-black text-red-600 hover:text-red-700 uppercase tracking-wider flex items-center gap-1 hover:underline cursor-pointer"
                                   >
-                                    Filtrar solo {dept} →
+                                    {t.filterOnlyDept} {dept} →
                                   </button>
                                 </div>
-                                <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5">
+                                <div className="pos-product-grid grid w-full grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 auto-rows-max">
                                   {deptProducts.map(p => renderPosCard(p))}
                                 </div>
                               </div>
@@ -5671,27 +6853,27 @@ export default function App() {
                 <div className="w-full lg:w-[350px] xl:w-[400px] 2xl:w-[450px] p-4 lg:p-6 bg-red-600 text-white flex flex-col relative shrink-0">
                   <div className="flex-1 overflow-y-auto custom-scrollbar">
                     <h3 className="text-3xl font-black mb-6 flex items-center gap-3">
-                      <ShoppingCart size={32} /> FACTURA
+                      <ShoppingCart size={32} /> {t.invoiceTitle}
                     </h3>
 
                     {/* Selector de Cliente para Facturación */}
                     <div className="mb-6 bg-red-700/40 p-4 rounded-3xl border border-red-400/30">
                       <div className="flex items-center justify-between mb-2">
                         <label className="text-[10px] font-black uppercase tracking-widest text-red-100 flex items-center gap-2">
-                          <User size={12} /> Cliente para Factura
+                          <User size={12} /> {t.customerForInvoice}
                         </label>
                       </div>
                       <CustomerSearchSelect 
                         customers={customersList}
                         value={selectedCustomerId}
                         onChange={setSelectedCustomerId}
-                        placeholder="-- Ventas de Mostrador (Genérico) --"
+                        placeholder={t.genericCustomerOption}
                         colorScheme="red"
                         className="mt-1"
                       />
                       {selectedCustomerId && (
                         <div className="mt-2 text-[10px] font-black uppercase text-yellow-300 animate-pulse">
-                          Facturando a: {customersList.find(c => c.id === selectedCustomerId)?.name}
+                          {t.invoicingTo} {customersList.find(c => c.id === selectedCustomerId)?.name}
                         </div>
                       )}
                     </div>
@@ -5701,7 +6883,7 @@ export default function App() {
                       {openAccounts.length > 0 && (
                         <div className="bg-red-700/30 p-4 rounded-3xl border border-red-500/50 mb-4">
                           <h4 className="text-[10px] font-black uppercase tracking-widest text-red-100 flex items-center gap-2 mb-3">
-                            <Clock size={12} /> Cuentas en Espera ({openAccounts.length})
+                            <Clock size={12} /> {t.heldAccountsTitle} ({openAccounts.length})
                           </h4>
                           <div className="flex flex-wrap gap-2">
                             {(Array.isArray(openAccounts) ? openAccounts : []).map(account => (
@@ -5728,7 +6910,7 @@ export default function App() {
                                         promptPreReceiptNote(account);
                                       }
                                     }}
-                                    title={account.turnNumber ? "Re-imprimir Turno" : "Imprimir Pre-Cuenta"}
+                                    title={account.turnNumber ? t.reprintTurn : t.printPreReceipt}
                                   >
                                     <Printer size={12} className="opacity-70 group-hover:opacity-100" />
                                   </div>
@@ -5738,7 +6920,7 @@ export default function App() {
                                       e.stopPropagation();
                                       handleDeleteAccount(account.id);
                                     }}
-                                    title="Eliminar"
+                                    title={t.delete}
                                   >
                                     <X size={12} className="opacity-70 group-hover:opacity-100" />
                                   </div>
@@ -5754,10 +6936,30 @@ export default function App() {
                           <motion.div 
                             initial={{ opacity: 0 }}
                             animate={{ opacity: 1 }}
-                            className="text-center py-12 bg-red-700/50 rounded-3xl border-2 border-dashed border-red-400"
+                            className="text-center py-8 px-4 bg-red-700/50 rounded-3xl border-2 border-dashed border-red-400 flex flex-col items-center"
                           >
-                            <Package className="mx-auto mb-2 opacity-50" size={48} />
-                            <p className="font-bold text-red-200">Carrito vacío</p>
+                            <Package className="mb-2 opacity-50 text-red-200" size={36} />
+                            <p className="font-bold text-red-100 text-sm">{t.cartEmpty}</p>
+                            <p className="text-[11px] text-red-200 mt-0.5 mb-4">{t.cartEmptyDesc}</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickChargeForm({
+                                  amount: '',
+                                  concept: t.directChargeFreeAmount,
+                                  paymentMethod: 'efectivo',
+                                  receivedAmount: '',
+                                  reference: '',
+                                  bank: 'Banco Popular',
+                                  printTicket: true
+                                });
+                                setShowQuickChargeDialog(true);
+                              }}
+                              className="bg-yellow-400 hover:bg-yellow-300 text-red-900 px-4 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider shadow-md hover:scale-105 active:scale-95 transition-all flex items-center gap-2"
+                            >
+                              <Banknote size={16} />
+                              <span>⚡ {t.btnQuickCharge}</span>
+                            </button>
                           </motion.div>
                         ) : (
                           cart.map(item => {
@@ -5787,7 +6989,7 @@ export default function App() {
                                           }}
                                           className="bg-white text-red-700 px-2 py-0.5 rounded-lg font-black text-xs w-16 outline-none"
                                         />
-                                        <span className="text-xs font-bold text-red-200">uds.</span>
+                                        <span className="text-xs font-bold text-red-200">{t.unitsShort}</span>
                                       </div>
                                     ) : (
                                       <button 
@@ -5797,7 +6999,7 @@ export default function App() {
                                         }}
                                         className="text-xs font-bold text-red-200 hover:text-white transition-colors flex items-center gap-1"
                                       >
-                                        {item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity} uds. <Edit2 size={10} />
+                                        {item.quantity.toString().includes('.') ? item.quantity.toFixed(3) : item.quantity} {t.unitsShort} <Edit2 size={10} />
                                       </button>
                                     )}
 
@@ -5857,7 +7059,7 @@ export default function App() {
                     <div className="mt-8 pt-8 border-t-4 border-red-700">
                       <div className="space-y-2 mb-6">
                         <div className="flex items-center justify-between mb-2 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
-                          <span className="text-xs font-black uppercase tracking-widest text-red-200">Aplicar ITBIS (18%)</span>
+                          <span className="text-xs font-black uppercase tracking-widest text-red-200">{t.applyItbis}</span>
                           <button 
                             onClick={() => setUseItbis(!useItbis)}
                             className={`w-12 h-6 rounded-full transition-colors relative ${useItbis ? 'bg-green-500' : 'bg-red-900'}`}
@@ -5870,7 +7072,7 @@ export default function App() {
                         </div>
 
                         <div className="flex items-center justify-between mb-4 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
-                          <span className="text-xs font-black uppercase tracking-widest text-red-200">Propina (%)</span>
+                          <span className="text-xs font-black uppercase tracking-widest text-red-200">{t.tipLabel}</span>
                           <div className="flex items-center gap-2">
                             <input 
                               type="number"
@@ -5884,32 +7086,32 @@ export default function App() {
                         </div>
 
                         <div className="flex justify-between text-red-200 font-bold">
-                          <span>Subtotal:</span>
+                          <span>{t.subtotalLabel}</span>
                           <span>${subtotalAfterDiscount.toFixed(2)}</span>
                         </div>
                         {useItbis && (
                           <div className="flex justify-between text-red-200 font-bold">
-                            <span>ITBIS (18%):</span>
+                            <span>{t.itbisLabel}</span>
                             <span>${itbisAmount.toFixed(2)}</span>
                           </div>
                         )}
 
                         {customerDiscountAmount > 0 && (
                           <div className="flex justify-between text-green-300 font-black animate-pulse">
-                            <span>DESC. CLIENTE ({selectedCustomerData?.discountPercentage}%):</span>
+                            <span>{t.customerDiscountLabel} ({selectedCustomerData?.discountPercentage}%):</span>
                             <span>-${customerDiscountAmount.toFixed(2)}</span>
                           </div>
                         )}
 
                         {tipAmount > 0 && (
                           <div className="flex justify-between text-yellow-300 font-bold">
-                            <span>Propina ({tipPercentage}%):</span>
+                            <span>{t.tipCalculatedLabel} ({tipPercentage}%):</span>
                             <span>${tipAmount.toFixed(2)}</span>
                           </div>
                         )}
                         
                         <div className="flex justify-between items-center text-2xl lg:text-4xl font-black pt-2 gap-4">
-                          <span className="shrink-0">TOTAL:</span>
+                          <span className="shrink-0">{t.totalLabel}</span>
                           <span className="text-yellow-300 truncate" title={`$${(Number(total) || 0).toFixed(2)}`}>${(Number(total) || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                         </div>
                       </div>
@@ -5925,7 +7127,7 @@ export default function App() {
                               : 'bg-red-700 text-white hover:bg-red-600 border-red-500'
                             }`}
                           >
-                            <Clock size={14} /> Espera
+                            <Clock size={14} /> {t.holdButton}
                           </motion.button>
 
                           <motion.button 
@@ -5938,7 +7140,7 @@ export default function App() {
                               : 'bg-blue-600 text-white hover:bg-blue-500 border-blue-400'
                             }`}
                           >
-                            <Ticket size={14} /> Turno
+                            <Ticket size={14} /> {t.turnButton}
                           </motion.button>
 
                           <motion.button 
@@ -5951,7 +7153,7 @@ export default function App() {
                               : 'bg-orange-700 text-white hover:bg-orange-600 border-orange-500'
                             }`}
                           >
-                            <FileText size={14} /> Cotizar
+                            <FileText size={14} /> {t.quoteButton}
                           </motion.button>
                         </div>
 
@@ -5975,7 +7177,7 @@ export default function App() {
                             : 'bg-gray-700 text-white hover:bg-gray-600 border-gray-500'
                           }`}
                         >
-                          <Printer size={16} /> Imprimir Pre-Cuenta (Mesa)
+                          <Printer size={16} /> {t.printPreReceiptTable}
                         </motion.button>
 
                         <motion.button 
@@ -5988,7 +7190,7 @@ export default function App() {
                             : 'bg-green-500 hover:bg-green-400 text-white'
                           }`}
                         >
-                          <CreditCard size={28} /> COBRAR AHORA
+                          <CreditCard size={28} /> {t.chargeNowButton}
                         </motion.button>
 
                         <motion.button 
@@ -5996,7 +7198,7 @@ export default function App() {
                           onClick={() => setCurrentView('ventas_historial')}
                           className="w-full mt-4 bg-white border-4 border-blue-600 text-blue-600 py-6 rounded-3xl font-black text-xl uppercase italic tracking-tighter shadow-[0_10px_0_0_rgba(37,99,235,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3"
                         >
-                          <History size={28} /> VENTAS DEL DÍA Y DEVOLUCIONES
+                          <History size={28} /> {t.dailySalesAndReturns}
                         </motion.button>
                       </div>
                     </div>
@@ -6017,10 +7219,10 @@ export default function App() {
                         >
                           <CheckCircle size={120} className="mb-6" />
                         </motion.div>
-                        <h2 className="text-4xl font-black mb-2">¡VENTA EXITOSA!</h2>
-                        <p className="text-green-100 font-bold mb-8">Imprimiendo factura...</p>
+                        <h2 className="text-4xl font-black mb-2">{t.saleSuccess}</h2>
+                        <p className="text-green-100 font-bold mb-8">{t.printingReceipt}</p>
                         <div className="w-full bg-green-600 p-4 rounded-2xl flex items-center justify-between font-black">
-                          <span>CAMBIO:</span>
+                          <span>{t.changeAmount}</span>
                           <span className="text-yellow-300 text-2xl">$0.00</span>
                         </div>
                       </motion.div>
@@ -6038,7 +7240,7 @@ export default function App() {
                           onClick={() => setShowCommonProductDialog(false)}
                           className="absolute inset-0 bg-red-950/80 backdrop-blur-sm"
                         />
-                        <motion.div
+                        <motion.div 
                           initial={{ scale: 0.9, opacity: 0 }}
                           animate={{ scale: 1, opacity: 1 }}
                           exit={{ scale: 0.9, opacity: 0 }}
@@ -6049,7 +7251,7 @@ export default function App() {
                               <div className="bg-red-600 p-3 rounded-2xl text-white">
                                 <FilePlus size={24} />
                               </div>
-                              <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic">Producto Común</h3>
+                              <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic">{t.btnCommonProduct}</h3>
                             </div>
                             <button 
                               onClick={() => setShowCommonProductDialog(false)}
@@ -6061,7 +7263,7 @@ export default function App() {
 
                           <div className="space-y-4">
                             <div className="space-y-1">
-                              <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">Nombre/Descripción</label>
+                              <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">{t.nameDescription}</label>
                               <input 
                                 autoFocus
                                 type="text"
@@ -6073,7 +7275,7 @@ export default function App() {
                             </div>
                             <div className="grid grid-cols-2 gap-4">
                               <div className="space-y-1">
-                                <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">Precio Venta</label>
+                                <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">{t.sellPrice}</label>
                                 <div className="relative">
                                   <span className="absolute left-4 top-1/2 -translate-y-1/2 font-black text-gray-400">$</span>
                                   <input 
@@ -6086,7 +7288,7 @@ export default function App() {
                                 </div>
                               </div>
                               <div className="space-y-1">
-                                <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">Costo (Opcional)</label>
+                                <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest">{t.costOptional}</label>
                                 <div className="relative">
                                   <span className="absolute left-4 top-1/2 -translate-y-1/2 font-black text-gray-400">$</span>
                                   <input 
@@ -6110,7 +7312,7 @@ export default function App() {
                               }}
                               className="bg-gray-100 hover:bg-gray-200 text-gray-600 py-5 rounded-2xl font-black text-lg transition-all"
                             >
-                              CANCELAR
+                              {t.cancel}
                             </button>
                             <button 
                               disabled={!commonProductForm.name || !commonProductForm.price}
@@ -6134,7 +7336,7 @@ export default function App() {
 
                                 setCommonProductForm({ name: '', price: '', cost: '' });
                                 setShowCommonProductDialog(false);
-                                showMessage('Producto común agregado', 'success');
+                                showMessage(t.productAddedMsg, 'success');
                               }}
                               className={`py-5 rounded-2xl font-black text-lg transition-all shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none flex items-center justify-center gap-2 ${
                                 !commonProductForm.name || !commonProductForm.price
@@ -6142,7 +7344,307 @@ export default function App() {
                                 : 'bg-red-600 text-white hover:bg-red-500'
                               }`}
                             >
-                              <Plus size={20} /> AGREGAR
+                              <Plus size={20} /> {t.addProductHover}
+                            </button>
+                          </div>
+                        </motion.div>
+                      </div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Modal de Cobro Rápido / Monto Libre (Sin digitar producto) */}
+                  <AnimatePresence>
+                    {showQuickChargeDialog && (
+                      <div className="fixed inset-0 z-[350] flex items-center justify-center p-3 sm:p-4 overflow-y-auto custom-scrollbar">
+                        <motion.div 
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          onClick={() => setShowQuickChargeDialog(false)}
+                          className="fixed inset-0 bg-emerald-950/80 backdrop-blur-sm"
+                        />
+                        <motion.div 
+                          initial={{ scale: 0.92, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={{ scale: 0.92, opacity: 0 }}
+                          className="bg-white rounded-[2rem] sm:rounded-[2.5rem] border-4 border-emerald-500 p-5 sm:p-7 w-full max-w-lg relative z-10 shadow-2xl my-auto text-gray-800"
+                        >
+                          {/* Header */}
+                          <div className="flex justify-between items-center mb-5 pb-3 border-b border-gray-100">
+                            <div className="flex items-center gap-3">
+                              <div className="bg-emerald-600 p-3 rounded-2xl text-white shadow-md shadow-emerald-200">
+                                <Banknote size={26} />
+                              </div>
+                              <div>
+                                <h3 className="text-2xl font-black text-gray-900 tracking-tight uppercase italic flex items-center gap-2">
+                                  {t.btnQuickCharge}
+                                  <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full not-italic font-bold">{t.withoutProducts}</span>
+                                </h3>
+                                <p className="text-[11px] font-bold text-gray-500">{t.quickChargeDesc}</p>
+                              </div>
+                            </div>
+                            <button 
+                              onClick={() => setShowQuickChargeDialog(false)}
+                              className="text-gray-400 hover:text-red-600 p-1.5 rounded-xl hover:bg-gray-100 transition-colors"
+                            >
+                              <X size={22} />
+                            </button>
+                          </div>
+
+                          <div className="space-y-4">
+                            {/* Input Principal: Monto a Cobrar */}
+                            <div className="bg-emerald-50/60 p-4 rounded-2xl border-2 border-emerald-200">
+                              <label className="text-[11px] font-black uppercase text-emerald-900 tracking-wider block mb-1">
+                                {t.amountToCharge} ($)
+                              </label>
+                              <div className="relative">
+                                <span className="absolute left-4 top-1/2 -translate-y-1/2 font-black text-emerald-600 text-2xl">$</span>
+                                <input 
+                                  autoFocus
+                                  type="number"
+                                  step="any"
+                                  value={quickChargeForm.amount}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setQuickChargeForm(prev => ({ 
+                                      ...prev, 
+                                      amount: val,
+                                      // If received was same or empty, sync received
+                                      receivedAmount: prev.paymentMethod === 'efectivo' && (!prev.receivedAmount || prev.receivedAmount === prev.amount) ? val : prev.receivedAmount
+                                    }));
+                                  }}
+                                  placeholder="0.00"
+                                  className="w-full bg-white border-2 border-emerald-300 rounded-2xl py-3.5 pl-10 pr-4 font-black text-emerald-700 outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100 transition-all text-3xl tabular-nums shadow-inner"
+                                />
+                              </div>
+
+                              {/* Botones de Montos Rápidos */}
+                              <div className="mt-3">
+                                <div className="text-[9px] font-black uppercase text-emerald-800 tracking-wider mb-1 flex items-center justify-between">
+                                  <span>{t.quickAmounts}:</span>
+                                  <button 
+                                    type="button" 
+                                    onClick={() => setQuickChargeForm(prev => ({ ...prev, amount: '', receivedAmount: '' }))}
+                                    className="text-emerald-700 hover:underline lowercase font-bold"
+                                  >
+                                    {t.clear}
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-6 gap-1.5">
+                                  {[50, 100, 200, 500, 1000, 2000].map(val => (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      onClick={() => {
+                                        const current = parseFloat(quickChargeForm.amount) || 0;
+                                        const next = (current + val).toString();
+                                        setQuickChargeForm(prev => ({
+                                          ...prev,
+                                          amount: next,
+                                          receivedAmount: prev.paymentMethod === 'efectivo' && (!prev.receivedAmount || prev.receivedAmount === prev.amount) ? next : prev.receivedAmount
+                                        }));
+                                      }}
+                                      className="bg-white hover:bg-emerald-600 hover:text-white text-emerald-800 border border-emerald-300 py-1.5 rounded-xl font-black text-xs transition-colors shadow-xs"
+                                    >
+                                      +{val}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Concepto / Descripción */}
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] font-black uppercase text-gray-500 tracking-wider flex items-center justify-between">
+                                <span>{t.conceptReason}</span>
+                                <span className="text-[9px] text-gray-400 font-normal">{t.optional}</span>
+                              </label>
+                              <input 
+                                type="text"
+                                value={quickChargeForm.concept}
+                                onChange={(e) => setQuickChargeForm(prev => ({ ...prev, concept: e.target.value }))}
+                                placeholder="Ej: Cobro Directo, Servicio, Reparación..."
+                                className="w-full bg-gray-50 border-2 border-gray-200 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-emerald-500 transition-all text-sm"
+                              />
+                            </div>
+
+                            {/* Selector de Método de Pago */}
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-black uppercase text-gray-500 tracking-wider">
+                                {t.paymentMethod}
+                              </label>
+                              <div className="grid grid-cols-4 gap-1.5 bg-gray-100 p-1 rounded-2xl">
+                                {[
+                                  { id: 'efectivo', label: t.paymentMethodCash, icon: Banknote },
+                                  { id: 'tarjeta', label: t.paymentMethodCard, icon: CreditCard },
+                                  { id: 'transferencia', label: t.paymentMethodTransfer, icon: ArrowRightLeft },
+                                  { id: 'dolares', label: 'USD ($)', icon: DollarSign },
+                                ].map(m => {
+                                  const IconComponent = m.icon;
+                                  const isActive = quickChargeForm.paymentMethod === m.id;
+                                  return (
+                                    <button
+                                      key={m.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setQuickChargeForm(prev => ({ 
+                                          ...prev, 
+                                          paymentMethod: m.id as any,
+                                          receivedAmount: m.id === 'efectivo' ? prev.amount : ''
+                                        }));
+                                      }}
+                                      className={`py-2 rounded-xl font-black text-xs flex flex-col items-center justify-center gap-1 transition-all ${
+                                        isActive 
+                                          ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200' 
+                                          : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/60'
+                                      }`}
+                                    >
+                                      <IconComponent size={16} />
+                                      <span>{m.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Detalles según método de pago */}
+                              {quickChargeForm.paymentMethod === 'efectivo' && (
+                                <div className="bg-emerald-50/50 p-3.5 rounded-2xl border border-emerald-200 space-y-2">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-black uppercase text-emerald-900">{t.cashReceived}:</span>
+                                    <input 
+                                      type="number"
+                                      step="any"
+                                      value={quickChargeForm.receivedAmount}
+                                      onChange={(e) => setQuickChargeForm(prev => ({ ...prev, receivedAmount: e.target.value }))}
+                                      placeholder={quickChargeForm.amount || '0.00'}
+                                      className="w-32 bg-white border border-emerald-300 rounded-xl px-2.5 py-1 text-right font-black text-emerald-800 outline-none text-base"
+                                    />
+                                  </div>
+                                  {/* Cálculo de Cambio / Vuelto en tiempo real */}
+                                  {(() => {
+                                    const amountNum = parseFloat(quickChargeForm.amount) || 0;
+                                    const recNum = parseFloat(quickChargeForm.receivedAmount) || amountNum;
+                                    const change = recNum - amountNum;
+                                    return (
+                                      <div className="flex items-center justify-between pt-1 border-t border-emerald-200/60">
+                                        <span className="text-[11px] font-black text-gray-600 uppercase">{t.changeToReturn}:</span>
+                                        <span className={`text-lg font-black ${change < 0 ? 'text-red-500' : 'text-emerald-700'}`}>
+                                          ${change >= 0 ? change.toFixed(2) : '0.00'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                              )}
+
+                              {quickChargeForm.paymentMethod === 'tarjeta' && (
+                                <div className="bg-blue-50 p-3 rounded-2xl border border-blue-200">
+                                  <label className="text-[10px] font-black uppercase text-blue-900 block mb-1">{t.cardReference}</label>
+                                  <input 
+                                    type="text"
+                                    value={quickChargeForm.reference}
+                                    onChange={(e) => setQuickChargeForm(prev => ({ ...prev, reference: e.target.value }))}
+                                    placeholder="Ej: Autorización 938201"
+                                    className="w-full bg-white border border-blue-300 rounded-xl p-2 font-bold text-gray-800 text-sm outline-none"
+                                  />
+                                </div>
+                              )}
+
+                              {quickChargeForm.paymentMethod === 'transferencia' && (
+                                <div className="bg-purple-50 p-3 rounded-2xl border border-purple-200 grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="text-[10px] font-black uppercase text-purple-900 block mb-1">{t.bank}</label>
+                                    <select 
+                                      value={quickChargeForm.bank}
+                                      onChange={(e) => setQuickChargeForm(prev => ({ ...prev, bank: e.target.value }))}
+                                      className="w-full bg-white border border-purple-300 rounded-xl p-2 font-bold text-gray-800 text-xs outline-none"
+                                    >
+                                      {BANKS.map(b => <option key={b} value={b}>{b}</option>)}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="text-[10px] font-black uppercase text-purple-900 block mb-1">{t.refNumber}</label>
+                                    <input 
+                                      type="text"
+                                      value={quickChargeForm.reference}
+                                      onChange={(e) => setQuickChargeForm(prev => ({ ...prev, reference: e.target.value }))}
+                                      placeholder="Ej: Ref 8820"
+                                      className="w-full bg-white border border-purple-300 rounded-xl p-2 font-bold text-gray-800 text-xs outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                              {quickChargeForm.paymentMethod === 'dolares' && (
+                                <div className="bg-amber-50 p-3 rounded-2xl border border-amber-200 space-y-1.5">
+                                  <div className="flex justify-between text-xs font-bold text-amber-900">
+                                    <span>{t.usdRate}: ${usdRate}</span>
+                                    <span>{t.totalUsd}: ${((parseFloat(quickChargeForm.amount) || 0) / usdRate).toFixed(2)} USD</span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-black uppercase text-amber-900">{t.usdReceived}:</span>
+                                    <input 
+                                      type="number"
+                                      step="any"
+                                      value={quickChargeForm.receivedAmount}
+                                      onChange={(e) => setQuickChargeForm(prev => ({ ...prev, receivedAmount: e.target.value }))}
+                                      placeholder={((parseFloat(quickChargeForm.amount) || 0) / usdRate).toFixed(2)}
+                                      className="w-28 bg-white border border-amber-300 rounded-xl px-2 py-1 text-right font-black text-amber-800 text-sm outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Opciones extras: Imprimir Ticket */}
+                            <div className="flex items-center justify-between pt-1">
+                              <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-gray-600">
+                                <input 
+                                  type="checkbox"
+                                  checked={quickChargeForm.printTicket}
+                                  onChange={(e) => setQuickChargeForm(prev => ({ ...prev, printTicket: e.target.checked }))}
+                                  className="w-4 h-4 text-emerald-600 rounded"
+                                />
+                                <span>{t.printTicketOnCharge}</span>
+                              </label>
+                            </div>
+                          </div>
+
+                          {/* Botones de Acción */}
+                          <div className="flex flex-col sm:flex-row gap-2.5 mt-6 pt-4 border-t border-gray-100">
+                            <button 
+                              type="button"
+                              onClick={() => setShowQuickChargeDialog(false)}
+                              className="bg-gray-100 hover:bg-gray-200 text-gray-700 py-3.5 px-4 rounded-2xl font-black text-sm transition-all text-center order-3 sm:order-1"
+                            >
+                              {t.cancel}
+                            </button>
+
+                            <button 
+                              type="button"
+                              disabled={!quickChargeForm.amount || parseFloat(quickChargeForm.amount) <= 0}
+                              onClick={handleAddQuickChargeToCart}
+                              className={`py-3.5 px-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 border-2 border-emerald-600 text-emerald-700 hover:bg-emerald-50 order-2 ${
+                                !quickChargeForm.amount || parseFloat(quickChargeForm.amount) <= 0
+                                  ? 'opacity-40 cursor-not-allowed border-gray-300 text-gray-400'
+                                  : 'cursor-pointer'
+                              }`}
+                              title="Añadir este cobro como ítem al carrito actual"
+                            >
+                              <ShoppingCart size={16} /> {t.addToInvoice}
+                            </button>
+
+                            <button 
+                              type="button"
+                              disabled={!quickChargeForm.amount || parseFloat(quickChargeForm.amount) <= 0}
+                              onClick={handleDirectQuickCharge}
+                              className={`flex-1 py-4 px-5 rounded-2xl font-black text-base sm:text-lg transition-all shadow-[0_6px_0_0_rgba(5,150,105,1)] active:translate-y-1 active:shadow-none flex items-center justify-center gap-2 text-white order-1 sm:order-3 ${
+                                !quickChargeForm.amount || parseFloat(quickChargeForm.amount) <= 0
+                                ? 'bg-gray-300 text-gray-500 shadow-none cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer'
+                              }`}
+                            >
+                              <Zap size={20} /> {t.chargeNowButton}
                             </button>
                           </div>
                         </motion.div>
@@ -6781,9 +8283,10 @@ export default function App() {
                               const val = e.target.value;
                               setProductForm({...productForm, barcode: val});
                               
-                              // Auto-search in Quick Add too
-                              if (val && val.length >= 3) {
-                                const existing = productsList.find(p => p.barcode === val);
+                              const trimmed = val.trim();
+                              // Auto-search in Quick Add only for exact barcode match
+                              if (trimmed.length >= 3) {
+                                const existing = productsList.find(p => (p.barcode || '').toString().trim() === trimmed);
                                 if (existing) {
                                   loadProductData(existing);
                                   setIsQuickAddOpen(false);
@@ -6795,9 +8298,9 @@ export default function App() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 // Direct search on Enter in Quick Add
-                                const val = productForm.barcode;
+                                const val = (productForm.barcode || '').trim();
                                 if (val) {
-                                  const existing = productsList.find(p => p.barcode === val || p.id.toString() === val);
+                                  const existing = productsList.find(p => (p.barcode || '').toString().trim() === val || String(p.id) === val);
                                   if (existing) {
                                     loadProductData(existing);
                                     setIsQuickAddOpen(false);
@@ -6840,7 +8343,16 @@ export default function App() {
                                 value={productForm.sellPrice || ''}
                                 onChange={(e) => setProductForm({...productForm, sellPrice: parseFloat(e.target.value) || 0})}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') saveProduct();
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    if (!productForm.barcode?.trim() || !productForm.description?.trim() || !productForm.sellPrice) {
+                                      showMessage('Completa los campos obligatorios', 'error');
+                                      return;
+                                    }
+                                    if (saveProduct()) {
+                                      setIsQuickAddOpen(false);
+                                    }
+                                  }
                                 }}
                                 className="w-full bg-green-50 border-2 sm:border-4 border-green-100 rounded-xl sm:rounded-2xl p-3 sm:p-5 pl-8 sm:pl-12 font-black text-lg sm:text-2xl text-green-700 outline-none focus:border-green-300 transition-all"
                               />
@@ -6859,12 +8371,13 @@ export default function App() {
 
                         <button 
                           onClick={() => {
-                            if (!productForm.barcode || !productForm.description || !productForm.sellPrice) {
+                            if (!productForm.barcode?.trim() || !productForm.description?.trim() || !productForm.sellPrice) {
                               showMessage('Completa los campos obligatorios', 'error');
                               return;
                             }
-                            saveProduct();
-                            setIsQuickAddOpen(false);
+                            if (saveProduct()) {
+                              setIsQuickAddOpen(false);
+                            }
                           }}
                           className="w-full bg-red-600 text-white py-6 rounded-[2rem] font-black text-2xl shadow-[0_12px_0_0_rgba(185,28,28,1)] active:translate-y-2 active:shadow-none transition-all flex items-center justify-center gap-3 uppercase tracking-tighter mt-4"
                         >
@@ -6912,7 +8425,7 @@ export default function App() {
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                       >
-                        <div className="w-12 h-12 bg-red-100 rounded-xl flex items-center justify-center text-red-600 shrink-0">
+                        <div className="w-12 h-12 bg-red-100 rounded-xl flex items-center justify-center text-red-600 shrink-0 overflow-hidden">
                           {product.image ? (
                             <img src={product.image} alt={product.name} className="w-full h-full object-cover rounded-xl" />
                           ) : (
@@ -6994,7 +8507,7 @@ export default function App() {
                           setConfirmDialog({
                             text: '¿Estás seguro de que deseas eliminar este producto?',
                             onConfirm: () => {
-                              setProductsList(prev => prev.filter(p => p.id !== editingProductId));
+                              setProductsList(prev => prev.filter(p => String(p.id) !== String(editingProductId)));
                               cloudSync.deleteProduct(editingProductId);
                               setProductMode('nuevo');
                               setEditingProductId(null);
@@ -7073,10 +8586,13 @@ export default function App() {
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setModifySearchTerm(val);
-                                // Auto-load if it matches a barcode exactly
-                                const product = findProduct(val);
-                                if (product) {
-                                  loadProductData(product);
+                                const trimmed = val.trim();
+                                // Only auto-load on exact barcode/ID match to avoid hijacking partial name typing
+                                if (trimmed.length >= 3) {
+                                  const product = productsList.find(p => (p.barcode || '').toString().trim() === trimmed || String(p.id) === trimmed);
+                                  if (product) {
+                                    loadProductData(product);
+                                  }
                                 }
                               }}
                               onKeyDown={(e) => {
@@ -7193,12 +8709,12 @@ export default function App() {
                   <div className="w-full lg:w-64 flex flex-col items-center gap-4">
                     <label className="font-black text-gray-700 uppercase tracking-widest text-sm self-start">Foto del Producto</label>
                     <div 
-                      className="w-full aspect-square bg-yellow-50 border-4 border-dashed border-yellow-200 rounded-3xl flex flex-col items-center justify-center overflow-hidden relative group cursor-pointer hover:border-yellow-400 transition-colors"
+                      className="w-full max-w-[240px] h-56 max-h-56 bg-yellow-50 border-4 border-dashed border-yellow-200 rounded-3xl flex flex-col items-center justify-center overflow-hidden relative group cursor-pointer hover:border-yellow-400 transition-colors"
                       onClick={() => document.getElementById('product-image-input')?.click()}
                     >
                       {productForm.image ? (
                         <>
-                          <img src={productForm.image} alt="Preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          <img src={productForm.image} alt="Preview" className="w-full h-full max-h-56 object-cover" referrerPolicy="no-referrer" />
                           <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <Camera className="text-white" size={48} />
                           </div>
@@ -7244,9 +8760,10 @@ export default function App() {
                         const val = e.target.value;
                         setProductForm({...productForm, barcode: val});
                         
+                        const trimmed = val.trim();
                         // Auto-search if scanned barcode already exists
-                        if (val && productMode === 'nuevo' && val.length >= 3) {
-                          const existing = productsList.find(p => p.barcode === val);
+                        if (trimmed && productMode === 'nuevo' && trimmed.length >= 3) {
+                          const existing = productsList.find(p => (p.barcode || '').toString().trim() === trimmed);
                           if (existing) {
                             loadProductData(existing);
                             showMessage('Producto encontrado y cargado', 'info');
@@ -7257,9 +8774,9 @@ export default function App() {
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           // Force a search on Enter if not already found in onChange
-                          const barcode = productForm.barcode;
+                          const barcode = (productForm.barcode || '').trim();
                           if (barcode) {
-                            const existing = productsList.find(p => p.barcode === barcode || p.id.toString() === barcode);
+                            const existing = productsList.find(p => (p.barcode || '').toString().trim() === barcode || String(p.id) === barcode);
                             if (existing) {
                               loadProductData(existing);
                               showMessage('Producto encontrado y cargado', 'info');
@@ -7404,11 +8921,17 @@ export default function App() {
                                       // Update form
                                       setProductForm({ ...productForm, currentStock: newStock });
                                       
-                                      // If we want to save immediately (as requested "independientemente"):
+                                      // Save immediately locally and to cloud
                                       if (editingProductId) {
-                                        setProductsList(prev => prev.map(p => 
-                                          p.id === editingProductId ? { ...p, stock: newStock } : p
-                                        ));
+                                        let updatedQuickProd: any = null;
+                                        setProductsList(prev => prev.map(p => {
+                                          if (String(p.id) === String(editingProductId)) {
+                                            updatedQuickProd = { ...p, stock: newStock, currentStock: newStock };
+                                            return updatedQuickProd;
+                                          }
+                                          return p;
+                                        }));
+                                        if (updatedQuickProd) cloudSync.saveProduct(updatedQuickProd);
                                         setStockAdjustment('');
                                         showMessage('Stock actualizado con éxito', 'success');
                                       }
@@ -7427,11 +8950,17 @@ export default function App() {
                                       // Update form
                                       setProductForm({ ...productForm, currentStock: newStock });
                                       
-                                      // If we want to save immediately:
+                                      // Save immediately locally and to cloud
                                       if (editingProductId) {
-                                        setProductsList(prev => prev.map(p => 
-                                          p.id === editingProductId ? { ...p, stock: newStock } : p
-                                        ));
+                                        let updatedQuickProd: any = null;
+                                        setProductsList(prev => prev.map(p => {
+                                          if (String(p.id) === String(editingProductId)) {
+                                            updatedQuickProd = { ...p, stock: newStock, currentStock: newStock };
+                                            return updatedQuickProd;
+                                          }
+                                          return p;
+                                        }));
+                                        if (updatedQuickProd) cloudSync.saveProduct(updatedQuickProd);
                                         setStockAdjustment('');
                                         showMessage('Stock actualizado con éxito', 'success');
                                       }
@@ -7497,25 +9026,29 @@ export default function App() {
                     {productMode === 'modificar' && editingProductId && (
                       <button 
                         onClick={() => {
-                          if (confirm('¿Estás seguro de que deseas eliminar este producto?')) {
-                            setProductsList(prev => prev.filter(p => p.id !== editingProductId));
-                            cloudSync.deleteProduct(editingProductId);
-                            setProductMode('nuevo');
-                            setEditingProductId(null);
-                            setProductForm({
-                              barcode: '',
-                              description: '',
-                              sellType: 'unit',
-                              costPrice: 0,
-                              sellPrice: 0,
-                              wholesalePrice: 0,
-                              department: 'Sin Departamento',
-                              useInventory: true,
-                              currentStock: 0,
-                              minStock: 0,
-                              image: null
-                            });
-                          }
+                          setConfirmDialog({
+                            text: '¿Estás seguro de que deseas eliminar este producto?',
+                            onConfirm: () => {
+                              setProductsList(prev => prev.filter(p => String(p.id) !== String(editingProductId)));
+                              cloudSync.deleteProduct(editingProductId);
+                              setProductMode('nuevo');
+                              setEditingProductId(null);
+                              setProductForm({
+                                barcode: '',
+                                description: '',
+                                sellType: 'unit',
+                                costPrice: 0,
+                                sellPrice: 0,
+                                wholesalePrice: 0,
+                                department: 'Sin Departamento',
+                                useInventory: true,
+                                currentStock: 0,
+                                minStock: 0,
+                                image: null
+                              });
+                              showMessage('Producto eliminado', 'success');
+                            }
+                          });
                         }}
                         className="bg-red-600 text-white px-12 py-5 rounded-2xl font-black text-2xl shadow-[0_8px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all flex items-center gap-3"
                       >
@@ -8321,7 +9854,7 @@ export default function App() {
                       <FileUp size={20} /> EXCEL
                     </button>
                     <button 
-                      onClick={() => window.print()}
+                      onClick={handlePrintSalesReport}
                       className="bg-blue-600 text-white px-6 py-3 rounded-xl font-black flex items-center gap-2 hover:bg-blue-700 transition-colors shadow-lg"
                     >
                       <Printer size={20} /> IMPRIMIR
@@ -8601,78 +10134,129 @@ export default function App() {
               className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 p-8 min-h-[500px] sm:min-h-[600px] flex flex-col overflow-hidden"
             >
               {/* Header */}
-              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 sm:gap-6 mb-6 sm:mb-8 bg-gray-50 p-4 sm:p-6 rounded-[1.5rem] sm:rounded-[2rem] border-2 border-gray-100">
-                <div className="flex items-center gap-3 sm:gap-4">
-                  <button 
-                    onClick={() => setCurrentView('ventas')}
-                    className="bg-yellow-400 hover:bg-yellow-300 text-red-800 p-2.5 sm:px-4 sm:py-3 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border-2 border-red-800 shadow-md hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
-                    title="Volver a Ventas"
-                  >
-                    <ArrowLeft size={18} />
-                    <span className="hidden sm:inline">Volver a Ventas</span>
-                  </button>
-                  <div className="bg-yellow-400 p-3 sm:p-4 rounded-2xl text-white shadow-lg shrink-0">
-                    <Calculator className="w-6 h-6 sm:w-8 sm:h-8" />
+              <div className="flex flex-col gap-4 mb-6 sm:mb-8 bg-gray-50 p-4 sm:p-6 rounded-[1.5rem] sm:rounded-[2rem] border-2 border-gray-100">
+                <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 sm:gap-6">
+                  <div className="flex items-center gap-3 sm:gap-4">
+                    <button 
+                      onClick={() => setCurrentView('ventas')}
+                      className="bg-yellow-400 hover:bg-yellow-300 text-red-800 p-2.5 sm:px-4 sm:py-3 rounded-2xl flex items-center gap-2 font-black text-xs uppercase tracking-wider border-2 border-red-800 shadow-md hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
+                      title="Volver a Ventas"
+                    >
+                      <ArrowLeft size={18} />
+                      <span className="hidden sm:inline">Volver a Ventas</span>
+                    </button>
+                    <div className="bg-yellow-400 p-3 sm:p-4 rounded-2xl text-white shadow-lg shrink-0">
+                      <Calculator className="w-6 h-6 sm:w-8 sm:h-8" />
+                    </div>
+                    <div>
+                      <h2 className="text-2xl sm:text-4xl font-black text-gray-800 uppercase italic tracking-tighter leading-none">Corte de Caja</h2>
+                      <p className="text-gray-400 font-bold uppercase text-[8px] sm:text-[10px] tracking-widest mt-1">Control por turno de trabajo y beneficio real</p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-2xl sm:text-4xl font-black text-gray-800 uppercase italic tracking-tighter leading-none">Corte de Caja</h2>
-                    <p className="text-gray-400 font-bold uppercase text-[8px] sm:text-[10px] tracking-widest mt-1">Cuadre diario de ingresos</p>
+
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full xl:w-auto no-print">
+                    <div className="flex-1 min-w-[140px] sm:w-44 bg-white border-2 border-yellow-200 rounded-xl p-2 px-3 sm:px-4 shadow-sm">
+                      <label className="block text-[8px] font-black text-yellow-600 uppercase tracking-widest leading-none mb-1">Fecha del Corte</label>
+                      <input 
+                        type="date"
+                        value={corteDate}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          setCorteDate(nextDate);
+                          if (nextDate === getLocalDateString()) {
+                            setSelectedShiftFilter('active');
+                          } else {
+                            const dayClosed = closedShifts.filter(s => s.dateStr === nextDate);
+                            setSelectedShiftFilter(dayClosed.length > 0 ? String(dayClosed[0].id) : 'all_day');
+                          }
+                        }}
+                        className="w-full bg-transparent font-black text-sm sm:text-base text-gray-700 outline-none"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-[180px] sm:w-64 bg-white border-2 border-blue-200 rounded-xl p-2 px-3 sm:px-4 shadow-sm">
+                      <label className="block text-[8px] font-black text-blue-600 uppercase tracking-widest leading-none mb-1">Rango / Turno</label>
+                      <select
+                        value={selectedShiftFilter}
+                        onChange={(e) => setSelectedShiftFilter(e.target.value)}
+                        className="w-full bg-transparent font-black text-xs sm:text-sm text-gray-700 outline-none cursor-pointer"
+                      >
+                        {corteDate === getLocalDateString() && (
+                          <option value="active">Turno Activo ({formatShiftTimeOnly(activeShiftStart)} - Ahora)</option>
+                        )}
+                        {closedShifts
+                          .filter(sh => sh.dateStr === corteDate)
+                          .map((sh, idx, arr) => (
+                            <option key={sh.id} value={String(sh.id)}>
+                              Turno #{arr.length - idx} - {sh.cashier} ({formatShiftTimeOnly(sh.startTime)} - {formatShiftTimeOnly(sh.endTime)})
+                            </option>
+                          ))}
+                        <option value="all_day">Día Completo (00:00 - 23:59)</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                      <button 
+                        onClick={() => handleExportCortePDF()}
+                        title="Exportar Corte de Caja a formato PDF"
+                        className="flex-1 sm:flex-none bg-red-600 text-white px-3 sm:px-4 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-red-700 transition-all shadow-[0_4px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none text-xs sm:text-sm cursor-pointer"
+                      >
+                        <FileText size={18} /> <span className="hidden xs:inline">PDF</span>
+                      </button>
+                      <button 
+                        onClick={handleExportCorteExcel}
+                        title="Exportar Corte de Caja a archivo de Microsoft Excel (.xlsx)"
+                        className="flex-1 sm:flex-none bg-emerald-600 text-white px-3 sm:px-4 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-emerald-700 transition-all shadow-[0_4px_0_0_rgba(5,150,105,1)] active:translate-y-1 active:shadow-none text-xs sm:text-sm cursor-pointer"
+                      >
+                        <FileSpreadsheet size={18} /> <span className="hidden xs:inline">EXCEL</span>
+                      </button>
+                      <button 
+                        onClick={() => handlePrintCorteDeCaja()}
+                        title="Imprimir Corte de Caja en ticketera o impresora estándar"
+                        className="flex-1 sm:flex-none bg-blue-600 text-white px-3 sm:px-4 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-700 transition-all shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none text-xs sm:text-sm cursor-pointer"
+                      >
+                        <Printer size={18} /> <span className="hidden xs:inline">IMPRIMIR</span>
+                      </button>
+                      <button 
+                        onClick={handleOpenFinishShiftModal}
+                        title="Finalizar turno actual, descargar/imprimir reporte y reiniciar caja para el siguiente cajero"
+                        className="flex-1 sm:flex-none bg-purple-600 text-white px-3 sm:px-4 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-purple-700 transition-all shadow-[0_4px_0_0_rgba(126,34,206,1)] active:translate-y-1 active:shadow-none text-xs sm:text-sm cursor-pointer"
+                      >
+                        <Save size={18} /> <span className="hidden xs:inline">FINALIZAR TURNO</span>
+                      </button>
+                      <button 
+                        onClick={() => setCurrentView('ventas')}
+                        className="bg-gray-200 text-gray-600 p-3 sm:p-4 rounded-xl hover:bg-gray-300 transition-colors cursor-pointer"
+                        title="Cerrar y volver a ventas"
+                      >
+                        <X size={20} />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 sm:gap-4 w-full md:w-auto no-print">
-                  <div className="flex-1 min-w-[140px] md:w-48 bg-white border-2 border-yellow-200 rounded-xl p-2 px-3 sm:px-4 shadow-sm">
-                    <label className="block text-[8px] font-black text-yellow-600 uppercase tracking-widest leading-none mb-1">Fecha del Corte</label>
-                    <input 
-                      type="date"
-                      value={corteDate}
-                      onChange={(e) => setCorteDate(e.target.value)}
-                      className="w-full bg-transparent font-black text-sm sm:text-base text-gray-700 outline-none"
-                    />
+                {/* Barra de Horario Exacto del Corte */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white border-2 border-yellow-200 rounded-2xl p-3 sm:px-5 text-xs">
+                  <div className="flex items-center gap-2.5">
+                    <User size={16} className="text-red-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block text-[9px] font-black uppercase text-gray-400 tracking-widest">Cajero en Turno</span>
+                      <span className="font-black text-gray-800 uppercase truncate block">{activeCorteReport.cashier}</span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                    <button 
-                      onClick={handleExportCortePDF}
-                      title="Exportar Corte de Caja a formato PDF"
-                      className="flex-1 sm:flex-none bg-red-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-red-700 transition-all shadow-[0_4px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
-                    >
-                      <FileText size={18} /> <span className="hidden xs:inline">PDF</span>
-                    </button>
-                    <button 
-                      onClick={handleExportCorteExcel}
-                      title="Exportar Corte de Caja a archivo de Microsoft Excel (.xlsx)"
-                      className="flex-1 sm:flex-none bg-emerald-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-emerald-700 transition-all shadow-[0_4px_0_0_rgba(5,150,105,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
-                    >
-                      <FileSpreadsheet size={18} /> <span className="hidden xs:inline">EXCEL</span>
-                    </button>
-                    <button 
-                      onClick={handlePrintCorteDeCaja}
-                      title="Imprimir Corte de Caja en ticketera o impresora estándar"
-                      className="flex-1 sm:flex-none bg-blue-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-700 transition-all shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
-                    >
-                      <Printer size={18} /> <span className="hidden xs:inline">IMPRIMIR</span>
-                    </button>
-                    <button 
-                      onClick={() => {
-                        setConfirmDialog({
-                          text: '¿Deseas finalizar el día y generar un respaldo automático en la carpeta RESPALDOS del servidor?',
-                          onConfirm: () => {
-                            handleAutoBackup();
-                            setCurrentView('ventas');
-                          }
-                        });
-                      }}
-                      className="flex-1 sm:flex-none bg-purple-600 text-white px-3 sm:px-5 py-3 sm:py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-purple-700 transition-all shadow-[0_4px_0_0_rgba(126,34,206,1)] active:translate-y-1 active:shadow-none text-xs sm:text-base cursor-pointer"
-                    >
-                      <Save size={18} /> <span className="hidden xs:inline">FINALIZAR</span>
-                    </button>
-                    <button 
-                      onClick={() => setCurrentView('ventas')}
-                      className="bg-gray-200 text-gray-600 p-3 sm:p-4 rounded-xl hover:bg-gray-300 transition-colors cursor-pointer"
-                      title="Cerrar y volver a ventas"
-                    >
-                      <X size={20} />
-                    </button>
+                  <div className="flex items-center gap-2.5">
+                    <Clock size={16} className="text-blue-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block text-[9px] font-black uppercase text-gray-400 tracking-widest">Inicio de Turno</span>
+                      <span className="font-black text-gray-800 truncate block">{formatShiftDateTime(activeCorteReport.startIso)}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <CheckCircle2 size={16} className="text-green-600 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block text-[9px] font-black uppercase text-gray-400 tracking-widest">
+                        {activeCorteRange.mode === 'active' ? 'Hora de Corte (En Curso)' : 'Hora de Corte Exacta'}
+                      </span>
+                      <span className="font-black text-gray-800 truncate block">{formatShiftDateTime(activeCorteReport.endIso)}</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -8689,9 +10273,10 @@ export default function App() {
                         <span className="absolute left-0 top-1/2 -translate-y-1/2 font-black text-gray-300 group-focus-within:text-yellow-600 transition-colors">$</span>
                         <input 
                           type="number"
-                          value={initialCash}
+                          disabled={activeCorteRange.mode === 'closed'}
+                          value={activeCorteRange.mode === 'closed' ? activeCorteReport.initialCash : initialCash}
                           onChange={(e) => setInitialCash(parseFloat(e.target.value) || 0)}
-                          className="w-full pl-4 bg-transparent font-black text-lg sm:text-2xl text-gray-800 outline-none focus:text-yellow-600 transition-colors border-b-2 border-transparent focus:border-yellow-200"
+                          className="w-full pl-4 bg-transparent font-black text-lg sm:text-2xl text-gray-800 outline-none focus:text-yellow-600 transition-colors border-b-2 border-transparent focus:border-yellow-200 disabled:opacity-60"
                           placeholder="0.00"
                         />
                       </div>
@@ -8730,8 +10315,8 @@ export default function App() {
                     </div>
                     <div className="bg-yellow-400 p-2 sm:p-3 rounded-2xl sm:rounded-3xl shadow-xl shadow-yellow-100 relative overflow-hidden border-2 sm:border-4 border-white transform hover:scale-105 transition-transform">
                       <p className="text-[8px] sm:text-[10px] font-black text-yellow-900 uppercase tracking-widest mb-1 relative z-10 truncate" title="Balance de Caja">Balance de Caja</p>
-                      <p className="text-xl md:text-2xl font-black text-red-700 relative z-10 leading-none truncate" title={`$${(initialCash + dailySummary.cash + dailySummary.dolares).toFixed(2)}`}>
-                        ${(initialCash + dailySummary.cash + dailySummary.dolares).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      <p className="text-xl md:text-2xl font-black text-red-700 relative z-10 leading-none truncate" title={`$${(activeCorteReport.initialCash + dailySummary.cash + dailySummary.dolares).toFixed(2)}`}>
+                        ${(activeCorteReport.initialCash + dailySummary.cash + dailySummary.dolares).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </p>
                       <p className="text-[8px] sm:text-[9px] font-black text-red-800 uppercase mt-2 relative z-10 opacity-60 truncate">Total esperado</p>
                       <Zap className="absolute -right-4 -bottom-4 text-white/40 w-16 h-16 sm:w-24 sm:h-24 rotate-12" />
@@ -8740,31 +10325,74 @@ export default function App() {
 
                   {/* Panel de Ganancias */}
                   <div className="bg-white rounded-[2rem] border-2 border-gray-100 p-6 shadow-sm">
-                    <div className="flex items-center gap-2 mb-6">
-                      <div className="bg-blue-100 p-2 rounded-xl text-blue-600">
-                        <TrendingUp size={20} />
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
+                      <div className="flex items-center gap-2">
+                        <div className="bg-blue-100 p-2 rounded-xl text-blue-600">
+                          <TrendingUp size={20} />
+                        </div>
+                        <div>
+                          <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">Reporte de Ganancias (Beneficio Neto)</h3>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mt-0.5">
+                            Turno: {activeCorteReport.cashier} ({formatShiftTimeOnly(activeCorteReport.startIso)} - {formatShiftTimeOnly(activeCorteReport.endIso)})
+                          </p>
+                        </div>
                       </div>
-                      <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">Reporte de Ganancias (Beneficio Neto)</h3>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-lg">
+                        {activeCorteReport.validSalesCount} Facturas Válidas
+                      </span>
                     </div>
                     
                     <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                       {[
-                        { label: 'Hoy', val: profitStats.diario, color: 'text-green-600', bg: 'bg-green-50' },
-                        { label: '7 Días', val: profitStats.semanal, color: 'text-blue-600', bg: 'bg-blue-50' },
-                        { label: '15 Días', val: profitStats.quincenal, color: 'text-indigo-600', bg: 'bg-indigo-50' },
-                        { label: 'Mensual', val: profitStats.mensual, color: 'text-purple-600', bg: 'bg-purple-50' },
-                        { label: 'Anual', val: profitStats.anual, color: 'text-orange-600', bg: 'bg-orange-50' },
+                        {
+                          label: activeCorteRange.mode === 'active'
+                            ? 'Hoy (Turno Actual)'
+                            : activeCorteRange.mode === 'closed'
+                              ? 'Turno Seleccionado'
+                              : 'Día Seleccionado',
+                          val: profitStats.diario,
+                          color: 'text-green-600',
+                          bg: 'bg-green-50 border-green-300',
+                          sub: `${formatShiftTimeOnly(activeCorteReport.startIso)} - ${formatShiftTimeOnly(activeCorteReport.endIso)}`
+                        },
+                        { label: '7 Días', val: profitStats.semanal, color: 'text-blue-600', bg: 'bg-blue-50 border-transparent' },
+                        { label: '15 Días', val: profitStats.quincenal, color: 'text-indigo-600', bg: 'bg-indigo-50 border-transparent' },
+                        { label: 'Mensual', val: profitStats.mensual, color: 'text-purple-600', bg: 'bg-purple-50 border-transparent' },
+                        { label: 'Anual', val: profitStats.anual, color: 'text-orange-600', bg: 'bg-orange-50 border-transparent' },
                       ].map((stat, i) => (
-                        <div key={i} className={`${stat.bg} p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-transparent hover:border-gray-200 transition-all text-center min-w-0`}>
-                          <p className="text-[8px] sm:text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1 truncate">{stat.label}</p>
+                        <div key={i} className={`${stat.bg} p-3 sm:p-4 rounded-xl sm:rounded-2xl border-2 hover:border-gray-200 transition-all text-center min-w-0`}>
+                          <p className="text-[8px] sm:text-[9px] font-black text-gray-500 uppercase tracking-widest mb-1 truncate">{stat.label}</p>
                           <p className={`text-sm sm:text-lg md:text-xl font-black ${stat.color} truncate`} title={`$${stat.val.toFixed(2)}`}>
                             ${stat.val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </p>
+                          {stat.sub && (
+                            <p className="text-[8px] font-bold text-green-700/80 uppercase mt-1 truncate">{stat.sub}</p>
+                          )}
                         </div>
                       ))}
                     </div>
-                    <p className="mt-4 text-[9px] font-bold text-gray-400 uppercase italic opacity-60">
-                      * El cálculo se basa en la diferencia entre el precio de venta y el costo de compra, menos descuentos aplicados.
+
+                    <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2 bg-gray-50 p-3 rounded-2xl border border-gray-100 text-xs">
+                      <div>
+                        <span className="block text-[9px] font-black uppercase text-gray-400">Facturado Turno</span>
+                        <span className="font-black text-gray-800">${activeCorteReport.profitMetrics.collectedSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] font-black uppercase text-gray-400">Costo Mercancía</span>
+                        <span className="font-black text-red-600">-${activeCorteReport.profitMetrics.totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] font-black uppercase text-gray-400">Descuentos</span>
+                        <span className="font-black text-orange-600">-${activeCorteReport.profitMetrics.discounts.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] font-black uppercase text-gray-400">Ganancia Real Turno</span>
+                        <span className="font-black text-green-700">${activeCorteReport.profitMetrics.netProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-[9px] font-bold text-gray-400 uppercase italic opacity-75">
+                      * Calculado con ventas válidas (sin canceladas ni devueltas) dentro del rango horario del turno: precio de venta menos costo de compra y descuentos.
                     </p>
                   </div>
 
@@ -8906,10 +10534,12 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Listado de Movimientos del Día */}
+                  {/* Listado de Movimientos del Turno / Rango */}
                   <div className="bg-white rounded-[2rem] border-2 border-gray-100 overflow-hidden">
                     <div className="bg-gray-50 p-4 border-b-2 border-gray-100 flex justify-between items-center">
-                      <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">Movimientos del Día</h3>
+                      <h3 className="font-black text-gray-700 uppercase tracking-widest text-xs">
+                        Movimientos ({formatShiftTimeOnly(activeCorteReport.startIso)} - {formatShiftTimeOnly(activeCorteReport.endIso)})
+                      </h3>
                       <span className="bg-white px-3 py-1 rounded-full text-[10px] font-black text-gray-400 border border-gray-200 uppercase">
                         {dailyTransactions.length} Transacciones
                       </span>
@@ -9032,7 +10662,7 @@ export default function App() {
                         <div className="flex justify-between items-center gap-4">
                           <span className="font-bold text-gray-400 uppercase text-xs tracking-widest whitespace-nowrap">Diferencia</span>
                           {(() => {
-                            const diff = countedCash - (initialCash + dailySummary.cash);
+                            const diff = countedCash - (activeCorteReport.initialCash + dailySummary.cash);
                             return (
                               <span className={`text-xl md:text-2xl font-black truncate ${diff >= 0 ? (diff === 0 ? 'text-blue-400' : 'text-green-400') : 'text-red-500'}`} title={`$${diff.toFixed(2)}`}>
                                 {diff > 0 ? '+' : ''}{diff.toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -9041,14 +10671,14 @@ export default function App() {
                           })()}
                         </div>
                         
-                        {countedCash !== (initialCash + dailySummary.cash) && (
+                        {countedCash !== (activeCorteReport.initialCash + dailySummary.cash) && (
                           <div className={`p-4 rounded-2xl font-black text-[10px] uppercase text-center flex items-center justify-center gap-2 ${
-                            (countedCash - (initialCash + dailySummary.cash)) > 0 
+                            (countedCash - (activeCorteReport.initialCash + dailySummary.cash)) > 0 
                               ? 'bg-green-400/20 text-green-400 border border-green-400/30' 
                               : 'bg-red-500/20 text-red-500 border border-red-500/30'
                           }`}>
                             <AlertTriangle size={14} />
-                            {(countedCash - (initialCash + dailySummary.cash)) > 0 ? 'Sobran fondos en caja' : 'Faltan fondos en caja'}
+                            {(countedCash - (activeCorteReport.initialCash + dailySummary.cash)) > 0 ? 'Sobran fondos en caja' : 'Faltan fondos en caja'}
                           </div>
                         )}
 
@@ -9763,10 +11393,19 @@ export default function App() {
                   </thead>
                   <tbody>
                     {productsList
-                      .filter(p => !searchTerm || p.name.toLowerCase().includes(searchTerm.toLowerCase()) || p.id.toString().includes(searchTerm))
+                      .filter(p => {
+                        const q = searchTerm.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          (p.name || '').toLowerCase().includes(q) ||
+                          (p.description || '').toLowerCase().includes(q) ||
+                          (p.barcode || '').toString().toLowerCase().includes(q) ||
+                          String(p.id).toLowerCase().includes(q)
+                        );
+                      })
                       .map((product) => (
                       <tr 
-                        key={product.id}
+                        key={String(product.id)}
                         className="border-b border-gray-50 hover:bg-yellow-50 transition-colors group cursor-pointer"
                         onClick={() => {
                           setProductForm({
@@ -9831,7 +11470,7 @@ export default function App() {
                 </div>
                 <div className="flex gap-4">
                    <button 
-                     onClick={() => window.print()}
+                     onClick={handlePrintInventoryReport}
                      className="bg-white border-2 border-gray-200 p-4 rounded-2xl hover:bg-gray-100 transition-all font-black text-gray-600 flex items-center gap-2 text-xs uppercase"
                    >
                      <Printer size={20} /> Imprimir Reporte
@@ -10300,10 +11939,10 @@ export default function App() {
                 <button
                   onClick={() => setCurrentView('ventas')}
                   className="bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider shadow-md transition-all hover:scale-105 active:scale-95 flex items-center gap-2 border-2 border-red-800 cursor-pointer"
-                  title="Volver a Ventas"
+                  title={t.backToSalesBtn}
                 >
                   <ArrowLeft size={18} />
-                  <span>Volver a Ventas</span>
+                  <span>{t.backToSalesBtn}</span>
                 </button>
               </div>
 
@@ -10311,10 +11950,9 @@ export default function App() {
                 {currentView === 'clientes' && <Users size={120} />}
                 {currentView === 'config' && <Settings size={120} />}
               </div>
-              <h2 className="text-5xl font-black text-red-700 uppercase mb-4">Módulo de {currentView}</h2>
+              <h2 className="text-5xl font-black text-red-700 uppercase mb-4">{t.moduleOf} {currentView}</h2>
               <p className="text-xl font-bold text-gray-400 max-w-md">
-                Esta sección está en desarrollo para <span className="text-green-600">Y.G Facturación</span>. 
-                Pronto podrás gestionar tus {currentView} aquí.
+                {t.moduleInDev}
               </p>
               {currentView === 'config' && (
                 <div className="mt-8 space-y-6 w-full max-w-md">
@@ -10390,21 +12028,68 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Configuración de Idioma del Sistema */}
+                  <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter flex items-center gap-2">
+                        <Globe size={22} className="text-red-600" /> {t.systemLanguage}
+                      </h3>
+                      <span className="text-[10px] bg-red-100 text-red-700 font-black px-2.5 py-1 rounded-full uppercase tracking-wider">
+                        {currentLanguage.toUpperCase()}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-gray-400 mb-5 italic">
+                      {t.installLanguageNote}
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {LANGUAGES.map((lang) => {
+                        const isSelected = currentLanguage === lang.code;
+                        return (
+                          <button
+                            key={lang.code}
+                            type="button"
+                            onClick={() => handleSetLanguage(lang.code)}
+                            className={`p-4 rounded-2xl border-2 font-black transition-all flex flex-col items-center justify-center gap-2 cursor-pointer ${
+                              isSelected
+                                ? 'border-red-600 bg-red-50 text-red-800 shadow-md ring-2 ring-red-200 -translate-y-0.5'
+                                : 'border-gray-200 bg-gray-50/60 text-gray-700 hover:border-gray-300 hover:bg-white'
+                            }`}
+                          >
+                            <span className="text-3xl">{lang.flag}</span>
+                            <div className="text-center">
+                              <span className="text-xs block font-black">{lang.nativeName}</span>
+                              <span className="text-[9px] text-gray-400 uppercase tracking-widest">{lang.name}</span>
+                            </div>
+                            {isSelected ? (
+                              <span className="text-[9px] bg-red-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider">
+                                {t.activeBadge}
+                              </span>
+                            ) : (
+                              <span className="text-[9px] text-gray-400 font-bold uppercase tracking-wider">
+                                {t.changeBadge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                        <Lock size={20} className="text-blue-500" /> Sincronización de Datos
+                        <Lock size={20} className="text-blue-500" /> {t.dataSync}
                     </h3>
                     {!fbUser ? (
                         <div className="bg-blue-50 p-6 rounded-2xl border-2 border-blue-100 flex flex-col items-center text-center">
                             <CloudOff size={48} className="text-blue-300 mb-4" />
                             <p className="text-sm font-bold text-blue-700 leading-tight mb-4">
-                                Conecte su cuenta para sincronizar sus datos de forma segura.
+                                {t.dataSyncDesc}
                             </p>
                             <button 
                                 onClick={() => setShowCloudModal(true)}
-                                className="w-full bg-blue-600 text-white py-3 rounded-xl font-black shadow-lg shadow-blue-200 active:translate-y-1 transition-all"
+                                className="w-full bg-blue-600 text-white py-3 rounded-xl font-black shadow-lg shadow-blue-200 active:translate-y-1 transition-all cursor-pointer"
                             >
-                                ACTIVAR SINCRONIZACIÓN
+                                {t.activateSync}
                             </button>
                         </div>
                     ) : (
@@ -10414,7 +12099,7 @@ export default function App() {
                                     <CheckCircle2 size={24} />
                                 </div>
                                 <div className="min-w-0">
-                                    <p className="text-[10px] font-black text-green-600 uppercase tracking-widest">Sincronización Activada</p>
+                                    <p className="text-[10px] font-black text-green-600 uppercase tracking-widest">{t.syncActive}</p>
                                     <p className="font-bold text-gray-800 truncate">{fbUser.email}</p>
                                 </div>
                             </div>
@@ -10422,21 +12107,21 @@ export default function App() {
                             <button 
                                 onClick={migrateToCloud}
                                 disabled={isSyncing}
-                                className="w-full bg-white border-2 border-blue-200 text-blue-600 py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-50 transition-all disabled:opacity-50"
+                                className="w-full bg-white border-2 border-blue-200 text-blue-600 py-4 rounded-xl font-black flex items-center justify-center gap-2 hover:bg-blue-50 transition-all disabled:opacity-50 cursor-pointer"
                             >
                                 {isSyncing ? <RefreshCw size={18} className="animate-spin" /> : <Upload size={18} />}
-                                SINCRONIZAR DATOS AHORA
+                                {t.syncNow}
                             </button>
                             
                             <button 
                                 onClick={handleLogoutCloud}
-                                className="w-full text-red-500 text-[10px] font-black uppercase tracking-widest py-2 hover:bg-red-50 rounded-lg transition-all"
+                                className="w-full text-red-500 text-[10px] font-black uppercase tracking-widest py-2 hover:bg-red-50 rounded-lg transition-all cursor-pointer"
                             >
-                                Cerrar sesión administrativa
+                                {t.logoutAdmin}
                             </button>
                             
                             <p className="text-[10px] text-gray-400 font-bold italic">
-                                * Esto vinculará sus datos con su cuenta de Google.
+                                {t.googleLinkNote}
                             </p>
                         </div>
                     )}
@@ -10444,11 +12129,11 @@ export default function App() {
 
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                       <DollarSign size={20} className="text-green-500" /> Tasa de Cambio (Dólares)
+                       <DollarSign size={20} className="text-green-500" /> {t.exchangeRateTitle}
                     </h3>
                     <div className="flex items-center gap-4">
                       <div className="flex-1">
-                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Precio Compra USD</label>
+                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.usdBuyPrice}</label>
                         <div className="relative">
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-gray-400">$</span>
                           <input 
@@ -10460,22 +12145,22 @@ export default function App() {
                         </div>
                       </div>
                       <div className="bg-green-100 p-4 rounded-2xl text-green-700 flex flex-col items-center justify-center min-w-[100px]">
-                         <span className="text-[10px] font-black uppercase text-green-600">Actual:</span>
+                         <span className="text-[10px] font-black uppercase text-green-600">{t.currentRate}</span>
                          <span className="text-xl font-black">{usdRate.toFixed(2)}</span>
                       </div>
                     </div>
                     <p className="text-[9px] font-bold text-gray-400 mt-3 italic">
-                      * Esta tasa se aplicará automáticamente en el modo de cobro "Dólares". Se recomienda actualizarla diariamente.
+                      {t.exchangeRateNote}
                     </p>
                   </div>
 
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                       <Printer size={20} className="text-blue-500" /> Configuración de Ticket
+                       <Printer size={20} className="text-blue-500" /> {t.ticketConfigTitle}
                     </h3>
                     <div className="space-y-4">
                       <div>
-                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Nombre del Negocio</label>
+                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.businessName}</label>
                         <input 
                           type="text"
                           value={ticketConfig.storeName || ''}
@@ -10486,7 +12171,7 @@ export default function App() {
                       
                       <div className="grid grid-cols-2 gap-4">
                         <div>
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Dirección</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.address}</label>
                           <input 
                             type="text"
                             value={ticketConfig.address || ''}
@@ -10495,7 +12180,7 @@ export default function App() {
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Teléfono</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.phone}</label>
                           <input 
                             type="text"
                             value={ticketConfig.phone || ''}
@@ -10507,7 +12192,7 @@ export default function App() {
 
                       <div className="grid grid-cols-2 gap-4">
                         <div>
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">RNC (Opcional)</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.rncOptional}</label>
                           <input 
                             type="text"
                             value={ticketConfig.rnc || ''}
@@ -10517,7 +12202,7 @@ export default function App() {
                         </div>
                         <div>
                            <div className="flex items-center justify-between mb-1">
-                             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">Logo (JPG/PNG)</label>
+                             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">{t.logoLabel}</label>
                              {ticketConfig.logo && (
                                <button 
                                  type="button"
@@ -10526,12 +12211,12 @@ export default function App() {
                                    setTicketConfig(prev => ({ ...prev, logo: '' }));
                                    const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
                                    if (input) input.value = '';
-                                   showMessage('Logo de factura eliminado correctamente', 'info');
+                                   showMessage('Logo eliminado', 'info');
                                  }}
-                                 title="Eliminar logo actual"
+                                 title={t.deleteLogo}
                                  className="text-[9px] font-black text-red-500 hover:text-red-700 flex items-center gap-1 uppercase tracking-wider bg-red-50 hover:bg-red-100 px-2 py-0.5 rounded-lg border border-red-200 transition-all cursor-pointer"
                                >
-                                 <Trash2 size={11} /> Eliminar
+                                 <Trash2 size={11} /> {t.deleteLogo}
                                </button>
                              )}
                            </div>
@@ -10544,7 +12229,7 @@ export default function App() {
                                   <img src={ticketConfig.logo} alt="Logo Preview" className="h-10 object-contain" referrerPolicy="no-referrer" />
                                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-opacity rounded">
                                     <span className="text-[9px] font-black text-white uppercase flex items-center gap-1 bg-black/60 px-2 py-1 rounded">
-                                      <Camera size={12} className="text-white" /> Cambiar
+                                      <Camera size={12} className="text-white" /> {t.change}
                                     </span>
                                     <button 
                                       type="button"
@@ -10553,9 +12238,9 @@ export default function App() {
                                         setTicketConfig(prev => ({ ...prev, logo: '' }));
                                         const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
                                         if (input) input.value = '';
-                                        showMessage('Logo de factura eliminado correctamente', 'info');
+                                        showMessage('Logo eliminado', 'info');
                                       }}
-                                      title="Eliminar logo"
+                                      title={t.deleteLogo}
                                       className="bg-red-600 hover:bg-red-700 text-white p-1 rounded-md shadow transition-transform active:scale-90"
                                     >
                                       <Trash2 size={14} />
@@ -10565,7 +12250,7 @@ export default function App() {
                               ) : (
                                 <div className="flex flex-col items-center text-gray-400">
                                   <Upload size={16} />
-                                  <span className="text-[8px] font-black uppercase">Subir Logo</span>
+                                  <span className="text-[8px] font-black uppercase">{t.uploadLogo}</span>
                                 </div>
                               )}
                               <input 
@@ -10581,7 +12266,7 @@ export default function App() {
 
                       <div>
                         <div className="flex items-center justify-between mb-1">
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">Logo URL (Alternativo)</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block">{t.logoUrlAlt}</label>
                           {ticketConfig.logo && (
                             <button
                               type="button"
@@ -10589,11 +12274,11 @@ export default function App() {
                                 setTicketConfig(prev => ({ ...prev, logo: '' }));
                                 const input = document.getElementById('ticket-logo-input') as HTMLInputElement;
                                 if (input) input.value = '';
-                                showMessage('Logo de factura eliminado', 'info');
+                                showMessage('Logo eliminado', 'info');
                               }}
                               className="text-[9px] font-black text-red-500 hover:underline uppercase cursor-pointer"
                             >
-                              Limpiar URL
+                              {t.clearUrl}
                             </button>
                           )}
                         </div>
@@ -10614,7 +12299,7 @@ export default function App() {
                                 if (input) input.value = '';
                               }}
                               className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-red-500 p-1 cursor-pointer transition-colors"
-                              title="Borrar logo"
+                              title={t.deleteLogo}
                             >
                               <X size={16} />
                             </button>
@@ -10624,7 +12309,7 @@ export default function App() {
 
                       <div className="grid grid-cols-2 gap-4">
                         <div className="flex-1">
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Mensaje de Despedida</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.ticketFarewellMessage}</label>
                           <input 
                             type="text"
                             value={ticketConfig.message || ''}
@@ -10633,15 +12318,15 @@ export default function App() {
                           />
                         </div>
                         <div className="w-full">
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Tamaño de Impresión</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.printSize}</label>
                           <select 
                             value={ticketConfig.printSize || '80mm'}
                             onChange={(e) => setTicketConfig({...ticketConfig, printSize: e.target.value})}
                             className="w-full bg-gray-50 border-2 border-gray-100 rounded-xl p-3 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-sm"
                           >
-                            <option value="58mm">POS 58mm (Pequeña)</option>
-                            <option value="80mm">POS 80mm (Estándar)</option>
-                            <option value="office">Oficina (A4/Carta)</option>
+                            <option value="58mm">{t.printSize58}</option>
+                            <option value="80mm">{t.printSize80}</option>
+                            <option value="office">{t.printSizeOffice}</option>
                           </select>
                         </div>
                       </div>
@@ -10649,13 +12334,13 @@ export default function App() {
                       <div className="grid grid-cols-1 gap-4">
                         <div>
                           <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 flex items-center gap-2">
-                            <Type size={14} className="text-blue-500" /> Tamaño de Fuente de Factura (Ticket)
+                            <Type size={14} className="text-blue-500" /> {t.ticketFontSize}
                           </label>
                           <div className="flex gap-2">
                             {[
-                              { id: 'sm', label: 'Pequeño', icon: 'T', sizeClass: 'text-[10px]' },
-                              { id: 'base', label: 'Normal', icon: 'T', sizeClass: 'text-sm' },
-                              { id: 'lg', label: 'Grande', icon: 'T', sizeClass: 'text-lg' }
+                              { id: 'sm', label: t.fontSizeSmall, icon: 'T', sizeClass: 'text-[10px]' },
+                              { id: 'base', label: t.fontSizeNormal, icon: 'T', sizeClass: 'text-sm' },
+                              { id: 'lg', label: t.fontSizeLarge, icon: 'T', sizeClass: 'text-lg' }
                             ].map((s) => (
                               <button
                                 key={s.id}
@@ -10676,7 +12361,7 @@ export default function App() {
                       </div>
 
                       <div className="pt-2 border-t border-gray-100">
-                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-3">Tipografía del Ticket</label>
+                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-3">{t.ticketFontFamily}</label>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           {AVAILABLE_FONTS.map((font) => (
                             <button
@@ -10708,7 +12393,7 @@ export default function App() {
                             className="w-4 h-4 rounded-md border-2 border-blue-400 text-blue-500"
                           />
                           <label htmlFor="is-bold" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer flex items-center gap-1">
-                            <Bold size={12} className="text-blue-500" /> Texto en Negritas
+                            <Bold size={12} className="text-blue-500" /> {t.boldText}
                           </label>
                         </div>
                         <div className="flex items-center gap-2">
@@ -10719,7 +12404,7 @@ export default function App() {
                             onChange={(e) => setTicketConfig({...ticketConfig, showLogo: e.target.checked})}
                             className="w-4 h-4 rounded-md border-2 border-blue-400 text-blue-500"
                           />
-                          <label htmlFor="show-logo" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">Mostrar logo en ticket</label>
+                          <label htmlFor="show-logo" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">{t.showLogoOnTicket}</label>
                         </div>
                         <div className="flex items-center gap-2">
                           <input 
@@ -10729,10 +12414,10 @@ export default function App() {
                             onChange={(e) => setTicketConfig({...ticketConfig, openDrawerOnPrint: e.target.checked})}
                             className="w-4 h-4 rounded-md border-2 border-green-400 text-green-500"
                           />
-                          <label htmlFor="open-drawer" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">Abrir gaveta al imprimir ticket</label>
+                          <label htmlFor="open-drawer" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">{t.openDrawerOnPrint}</label>
                         </div>
                         <p className="text-[8px] text-gray-400 italic">
-                          * Nota: Asegúrese de configurar su impresora térmica en Windows/Mac para que "abra el cajón después de imprimir".
+                          {t.thermalPrinterNote}
                         </p>
                       </div>
                     </div>
@@ -10740,10 +12425,10 @@ export default function App() {
 
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                       <Monitor size={20} className="text-orange-500" /> Dispositivos Externos
+                       <Monitor size={20} className="text-orange-500" /> {t.externalDevices}
                     </h3>
                     <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                      Configure la conexión con periféricos adicionales para su punto de venta.
+                      {t.externalDevicesDesc}
                     </p>
                     <div className="grid grid-cols-1 gap-4">
                       <button 
@@ -10759,9 +12444,9 @@ export default function App() {
                             <Scale size={24} />
                           </div>
                           <div className="text-left">
-                            <span className="text-xs font-black uppercase tracking-widest block">Báscula Automática</span>
+                            <span className="text-xs font-black uppercase tracking-widest block">{t.autoScale}</span>
                             <span className="text-[10px] font-bold opacity-60">
-                              {isScaleConnected ? 'DISPOSITIVO CONECTADO' : 'NO CONECTADA (Hacer clic para buscar)'}
+                              {isScaleConnected ? t.deviceConnected : t.deviceNotConnected}
                             </span>
                           </div>
                         </div>
@@ -10772,10 +12457,10 @@ export default function App() {
 
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                       <Ticket size={20} className="text-blue-500" /> Gestión de Turnos
+                       <Ticket size={20} className="text-blue-500" /> {t.turnManagement}
                     </h3>
                     <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                      Administre el contador de turnos para sus clientes.
+                      {t.turnManagementDesc}
                     </p>
                     <div className="flex items-center justify-between p-6 bg-blue-50 border-2 border-blue-100 rounded-2xl">
                       <div className="flex items-center gap-4">
@@ -10783,27 +12468,27 @@ export default function App() {
                           <Clock size={24} className="text-blue-700" />
                         </div>
                         <div className="text-left">
-                          <span className="text-xs font-black uppercase tracking-widest block">Siguiente Turno: #{nextTurnNumber}</span>
+                          <span className="text-xs font-black uppercase tracking-widest block">{t.nextTurn} #{nextTurnNumber}</span>
                           <span className="text-[10px] font-bold opacity-60">
-                            Valor actual del contador
+                            {t.currentTurnValue}
                           </span>
                         </div>
                       </div>
                       <button 
                         onClick={handleResetTurnCounter}
-                        className="bg-blue-600 text-white px-4 py-2 rounded-xl font-black text-[10px] uppercase shadow-md hover:bg-blue-700 transition-all active:scale-95"
+                        className="bg-blue-600 text-white px-4 py-2 rounded-xl font-black text-[10px] uppercase shadow-md hover:bg-blue-700 transition-all active:scale-95 cursor-pointer"
                       >
-                        Reiniciar a #1
+                        {t.resetTo1}
                       </button>
                     </div>
                   </div>
 
                   <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                     <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                       <Archive size={20} className="text-purple-500" /> Seguridad y Datos Locales
+                       <Archive size={20} className="text-purple-500" /> {t.securityAndLocalData}
                     </h3>
                     <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                      Proteja su información exportando una copia o restaure información previa.
+                      {t.securityDesc}
                     </p>
                     <div className="grid grid-cols-2 gap-4">
                       <button 
@@ -10811,14 +12496,14 @@ export default function App() {
                           handleExportBackup();
                           handleAutoBackup();
                         }}
-                        className="flex flex-col items-center justify-center gap-2 p-6 bg-purple-50 border-2 border-purple-100 rounded-2xl hover:bg-purple-100 transition-all group"
+                        className="flex flex-col items-center justify-center gap-2 p-6 bg-purple-50 border-2 border-purple-100 rounded-2xl hover:bg-purple-100 transition-all group cursor-pointer"
                       >
                         <Download size={32} className="text-purple-600 group-hover:scale-110 transition-transform" />
-                        <span className="text-xs font-black uppercase text-purple-700 tracking-widest text-center">Exportar Datos</span>
+                        <span className="text-xs font-black uppercase text-purple-700 tracking-widest text-center">{t.exportData}</span>
                       </button>
                       <label className="flex flex-col items-center justify-center gap-2 p-6 bg-cyan-50 border-2 border-cyan-100 rounded-2xl hover:bg-cyan-100 transition-all group cursor-pointer">
                         <Upload size={32} className="text-cyan-600 group-hover:scale-110 transition-transform" />
-                        <span className="text-xs font-black uppercase text-cyan-700 tracking-widest text-center">Importar Datos</span>
+                        <span className="text-xs font-black uppercase text-cyan-700 tracking-widest text-center">{t.importData}</span>
                         <input 
                           type="file"
                           accept=".json"
@@ -10838,22 +12523,22 @@ export default function App() {
                             onChange={(e) => setBackupConfig({...backupConfig, autoBackup: e.target.checked})}
                             className="w-4 h-4 rounded-md border-2 border-purple-400 text-purple-500"
                           />
-                          <label htmlFor="auto-backup" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">Habilitar Guardado Automático</label>
+                          <label htmlFor="auto-backup" className="text-[10px] font-black uppercase text-gray-600 cursor-pointer">{t.enableAutoBackup}</label>
                         </div>
                       </div>
 
                       {backupConfig.autoBackup && (
                         <div className="flex items-center justify-between">
-                          <label className="text-[10px] font-black uppercase text-gray-400">Intervalo (Minutos)</label>
+                          <label className="text-[10px] font-black uppercase text-gray-400">{t.backupInterval}</label>
                           <select 
                             value={backupConfig.backupInterval}
                             onChange={(e) => setBackupConfig({...backupConfig, backupInterval: parseInt(e.target.value)})}
                             className="bg-gray-50 border-2 border-gray-100 rounded-lg p-1 font-bold text-xs outline-none"
                           >
-                            <option value="5">5 Minutos</option>
-                            <option value="15">15 Minutos</option>
-                            <option value="30">30 Minutos</option>
-                            <option value="60">1 Hora</option>
+                            <option value="5">{t.min5}</option>
+                            <option value="15">{t.min15}</option>
+                            <option value="30">{t.min30}</option>
+                            <option value="60">{t.hour1}</option>
                           </select>
                         </div>
                       )}
@@ -10863,23 +12548,23 @@ export default function App() {
                   {(currentUser?.role === 'admin' || currentUser?.permissions.canManageUsers) && !isDemoMode && (
                     <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                       <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                        <Shield size={20} className="text-red-500" /> Control de Acceso y Usuarios
+                        <Shield size={20} className="text-red-500" /> {t.accessControlUsers}
                       </h3>
                       <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                        Administre el personal autorizado, sus contraseñas y permisos de acceso.
+                        {t.accessControlDesc}
                       </p>
                       <button 
                         onClick={() => setCurrentView('usuarios')}
-                        className="w-full flex items-center justify-between p-6 bg-red-50 border-2 border-red-100 rounded-2xl hover:bg-red-100 transition-all group text-red-700"
+                        className="w-full flex items-center justify-between p-6 bg-red-50 border-2 border-red-100 rounded-2xl hover:bg-red-100 transition-all group text-red-700 cursor-pointer"
                       >
                         <div className="flex items-center gap-4">
                           <div className="p-3 bg-red-200 rounded-xl">
                             <Users size={24} />
                           </div>
                           <div className="text-left">
-                            <span className="text-xs font-black uppercase tracking-widest block">Abrir Panel de Usuarios</span>
+                            <span className="text-xs font-black uppercase tracking-widest block">{t.openUsersPanel}</span>
                             <span className="text-[10px] font-bold opacity-60">
-                              Gestionar cajeros y administradores
+                              {t.manageUsersSub}
                             </span>
                           </div>
                         </div>
@@ -10891,23 +12576,23 @@ export default function App() {
                   {(currentUser?.role === 'admin' || currentUser?.permissions.canManageSalidas) && (
                     <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
                       <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                        <ArrowUpCircle size={20} className="text-blue-500" /> Salidas de Efectivo
+                        <ArrowUpCircle size={20} className="text-blue-500" /> {t.cashOutflow}
                       </h3>
                       <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                        Registre y consulte los retiros de efectivo, pagos a proveedores y otros gastos.
+                        {t.cashOutflowDesc}
                       </p>
                       <button 
                         onClick={() => setCurrentView('salidas')}
-                        className="w-full flex items-center justify-between p-6 bg-blue-50 border-2 border-blue-100 rounded-2xl hover:bg-blue-100 transition-all group text-blue-700"
+                        className="w-full flex items-center justify-between p-6 bg-blue-50 border-2 border-blue-100 rounded-2xl hover:bg-blue-100 transition-all group text-blue-700 cursor-pointer"
                       >
                         <div className="flex items-center gap-4">
                           <div className="p-3 bg-blue-200 rounded-xl">
                             <ArrowUpCircle size={24} />
                           </div>
                           <div className="text-left">
-                            <span className="text-xs font-black uppercase tracking-widest block">Gestionar Salidas</span>
+                            <span className="text-xs font-black uppercase tracking-widest block">{t.manageOutflows}</span>
                             <span className="text-[10px] font-bold opacity-60">
-                              Control de flujo de caja externo
+                              {t.cashFlowSub}
                             </span>
                           </div>
                         </div>
@@ -10926,17 +12611,17 @@ export default function App() {
                         }
                       });
                     }}
-                    className="w-full bg-red-600 text-white px-8 py-4 rounded-2xl font-black hover:bg-red-700 transition-all shadow-lg flex items-center justify-center gap-3"
+                    className="w-full bg-red-600 text-white px-8 py-4 rounded-2xl font-black hover:bg-red-700 transition-all shadow-lg flex items-center justify-center gap-3 cursor-pointer"
                   >
-                    <Trash2 size={24} /> BORRAR TODOS LOS DATOS (RESET)
+                    <Trash2 size={24} /> {t.deleteAllDataReset}
                   </button>
                 </div>
               )}
               <button 
                 onClick={() => setCurrentView('ventas')}
-                className="mt-12 bg-green-500 text-white px-10 py-4 rounded-2xl font-black text-xl shadow-[0_8px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all"
+                className="mt-12 bg-green-500 text-white px-10 py-4 rounded-2xl font-black text-xl shadow-[0_8px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all cursor-pointer"
               >
-                VOLVER A VENTAS
+                {t.backToSalesBtn}
               </button>
             </motion.div>
           )}
@@ -11404,7 +13089,7 @@ export default function App() {
               <div className="flex-1 flex flex-col bg-gray-50 overflow-hidden md:h-full">
                 {/* Header Azul */}
                 <div className="bg-blue-600 p-3.5 flex justify-between items-center text-white font-black italic shrink-0">
-                  <span className="text-xl tracking-wider">COBRAR</span>
+                  <span className="text-xl tracking-wider">{t.checkoutHeader}</span>
                   <button onClick={() => setIsCheckoutOpen(false)} className="hover:bg-blue-700 p-1 rounded">
                     <X size={24} />
                   </button>
@@ -11413,7 +13098,7 @@ export default function App() {
                 <div className="flex-1 flex flex-col overflow-hidden min-h-0">
                   {/* FORMULARIO DE COBRO */}
                   <div className="flex-1 p-6 lg:p-8 flex flex-col items-center justify-center text-center bg-white overflow-y-auto">
-                  <h3 className="text-xl font-bold text-gray-500 mb-1">Total a Cobrar</h3>
+                  <h3 className="text-xl font-bold text-gray-500 mb-1">{t.totalToCharge}</h3>
                   <div className="text-6xl sm:text-7xl font-black text-blue-700 mb-8">
                     ${(Number(total) || 0).toFixed(2)}
                   </div>
@@ -11421,11 +13106,11 @@ export default function App() {
                   {/* Métodos de Pago */}
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 w-full max-w-2xl mb-8">
                     {[
-                      { id: 'efectivo', label: 'Efectivo', icon: Banknote, color: 'bg-blue-500' },
-                      { id: 'financiamiento', label: 'Financiar', icon: CreditCard, color: 'bg-yellow-500' },
-                      { id: 'transferencia', label: 'Transferencia', icon: ArrowRightLeft, color: 'bg-purple-500' },
-                      { id: 'dolares', label: 'Dólares', icon: DollarSign, color: 'bg-green-500' },
-                      { id: 'tarjeta', label: 'Tarjeta', icon: CreditCard, color: 'bg-cyan-500' },
+                      { id: 'efectivo', label: t.paymentMethodCash, icon: Banknote, color: 'bg-blue-500' },
+                      { id: 'financiamiento', label: t.paymentMethodFinance, icon: CreditCard, color: 'bg-yellow-500' },
+                      { id: 'transferencia', label: t.paymentMethodTransfer, icon: ArrowRightLeft, color: 'bg-purple-500' },
+                      { id: 'dolares', label: t.paymentMethodUsd, icon: DollarSign, color: 'bg-green-500' },
+                      { id: 'tarjeta', label: t.paymentMethodCard, icon: CreditCard, color: 'bg-cyan-500' },
                     ].map((method) => (
                       <button
                         key={method.id}
@@ -11451,19 +13136,19 @@ export default function App() {
                   <div className="space-y-6 w-full max-w-md">
                     {paymentMethod === 'financiamiento' ? (
                       <div className="space-y-4">
-                        <label className="text-2xl font-bold text-gray-700 block">Plan de Financiamiento:</label>
+                        <label className="text-2xl font-bold text-gray-700 block">{t.financingPlan}:</label>
                         <CustomerSearchSelect 
                           customers={customersList}
                           value={selectedCustomerId}
                           onChange={setSelectedCustomerId}
-                          placeholder="-- Seleccione Cliente --"
+                          placeholder={t.selectCustomer}
                           colorScheme="yellow"
                           className="mb-4"
                         />
 
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-1">
-                            <label className="text-xs font-black uppercase text-gray-400">Enganche (Inicial)</label>
+                            <label className="text-xs font-black uppercase text-gray-400">{t.downPayment}</label>
                             <input 
                               type="number"
                               value={financingForm.downPayment !== undefined ? financingForm.downPayment : ''}
@@ -11472,7 +13157,7 @@ export default function App() {
                             />
                           </div>
                           <div className="space-y-1">
-                            <label className="text-xs font-black uppercase text-gray-400">Cuotas</label>
+                            <label className="text-xs font-black uppercase text-gray-400">{t.installments}</label>
                             <input 
                               type="number"
                               value={financingForm.installments !== undefined ? financingForm.installments : ''}
@@ -11483,7 +13168,7 @@ export default function App() {
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-xs font-black uppercase text-gray-400">Monto de cada Cuota ($)</label>
+                          <label className="text-xs font-black uppercase text-gray-400">{t.installmentAmount} ($)</label>
                           <input 
                             type="number"
                             value={financingForm.installmentAmount !== undefined ? financingForm.installmentAmount : ''}
@@ -11495,17 +13180,17 @@ export default function App() {
 
                         <div className="bg-yellow-100 p-3 rounded-xl border border-yellow-200">
                           <div className="flex justify-between text-[10px] font-black uppercase text-yellow-700">
-                            <span>Suma Enganche + Cuotas:</span>
+                            <span>{t.sumDownPaymentInstallments}:</span>
                             <span>${(financingForm.downPayment + (financingForm.installments * (financingForm.installmentAmount || 0))).toFixed(2)}</span>
                           </div>
                           <div className="flex justify-between text-[10px] font-black uppercase text-gray-500 mt-1">
-                            <span>Total de Venta:</span>
+                            <span>{t.totalSale}:</span>
                             <span>${(Number(total) || 0).toFixed(2)}</span>
                           </div>
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-xs font-black uppercase text-gray-400">Frecuencia de Pago</label>
+                          <label className="text-xs font-black uppercase text-gray-400">{t.paymentFrequency}</label>
                           <div className="flex gap-2">
                             {['semanal', 'quincenal', 'mensual'].map(f => (
                               <button 
@@ -11517,7 +13202,7 @@ export default function App() {
                                   : 'bg-gray-100 text-gray-400 hover:bg-gray-200'
                                 }`}
                               >
-                                {f}
+                                {f === 'semanal' ? t.freqWeekly : f === 'quincenal' ? t.freqBiweekly : t.freqMonthly}
                               </button>
                             ))}
                           </div>
@@ -11526,11 +13211,11 @@ export default function App() {
                         {selectedCustomerId && (
                           <div className="bg-yellow-50 p-4 rounded-xl border-2 border-yellow-100 text-left">
                             <div className="flex justify-between items-center mb-1">
-                              <span className="text-xs font-bold text-gray-500">Monto Restante:</span>
+                              <span className="text-xs font-bold text-gray-500">{t.remainingAmount}:</span>
                               <span className="text-lg font-black text-yellow-700">${(total - financingForm.downPayment).toFixed(2)}</span>
                             </div>
                             <div className="flex justify-between items-center">
-                              <span className="text-xs font-bold text-gray-500">Monto por Cuota:</span>
+                              <span className="text-xs font-bold text-gray-500">{t.amountPerInstallment}:</span>
                               <span className="text-lg font-black text-yellow-700">${((total - financingForm.downPayment) / financingForm.installments).toFixed(2)}</span>
                             </div>
                           </div>
@@ -11538,20 +13223,20 @@ export default function App() {
                       </div>
                     ) : paymentMethod === 'tarjeta' ? (
                       <div className="space-y-6">
-                        <label className="text-2xl font-bold text-gray-700 block">Pago con Tarjeta:</label>
+                        <label className="text-2xl font-bold text-gray-700 block">{t.cardPayment}</label>
                         <div className="bg-cyan-50 p-6 rounded-3xl border-2 border-cyan-100 space-y-6">
                            <div className="flex items-center gap-4 bg-white p-4 rounded-2xl border-2 border-cyan-100 mb-4">
                              <div className="bg-cyan-500 p-3 rounded-xl text-white">
                                <CreditCard size={32} />
                              </div>
                              <div className="text-left">
-                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Método Seguro</p>
-                               <p className="text-lg font-black text-cyan-700 italic">VOUCHER BANCARIO</p>
+                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{t.voucherSafe}</p>
+                               <p className="text-lg font-black text-cyan-700 italic">{t.voucherSafe}</p>
                              </div>
                            </div>
 
                           <div className="space-y-2">
-                            <label className="text-[10px] font-black uppercase text-cyan-700 tracking-widest pl-1 font-mono">Número de Referencia (Voucher)</label>
+                            <label className="text-[10px] font-black uppercase text-cyan-700 tracking-widest pl-1 font-mono">{t.voucherRef}</label>
                             <input 
                               type="text"
                               value={cardForm.reference || ''}
@@ -11561,21 +13246,21 @@ export default function App() {
                               autoFocus
                             />
                           </div>
-                          <p className="text-[10px] text-gray-400 font-bold text-center italic">Ingrese solo el número de aprobación o referencia impreso en el recibo del banco.</p>
+                          <p className="text-[10px] text-gray-400 font-bold text-center italic">{t.cardReference}</p>
                         </div>
                       </div>
                     ) : paymentMethod === 'transferencia' ? (
                       <div className="space-y-6">
-                        <label className="text-2xl font-bold text-gray-700 block">Detalles de Transferencia:</label>
+                        <label className="text-2xl font-bold text-gray-700 block">{t.transferDetails}</label>
                         <div className="bg-purple-50 p-6 rounded-3xl border-2 border-purple-100 space-y-6">
                           <div className="space-y-2">
-                            <label className="text-[10px] font-black uppercase text-purple-700 tracking-widest pl-1">Banco de Destino</label>
+                            <label className="text-[10px] font-black uppercase text-purple-700 tracking-widest pl-1">{t.destinationBank}</label>
                             <select 
                               value={transferForm.bank}
                               onChange={(e) => setTransferForm({...transferForm, bank: e.target.value})}
                               className="w-full bg-white border-2 border-purple-200 rounded-2xl p-4 font-bold text-gray-800 focus:border-purple-500 outline-none transition-all shadow-sm appearance-none cursor-pointer"
                             >
-                              <option value="">-- Seleccione Banco --</option>
+                              <option value="">{t.selectBank}</option>
                               {BANKS.map(bank => (
                                 <option key={bank} value={bank}>{bank}</option>
                               ))}
@@ -11583,7 +13268,7 @@ export default function App() {
                           </div>
 
                           <div className="space-y-2">
-                            <label className="text-[10px] font-black uppercase text-purple-700 tracking-widest pl-1">Número de Referencia / Comprobante</label>
+                            <label className="text-[10px] font-black uppercase text-purple-700 tracking-widest pl-1">{t.transferRef}</label>
                             <input 
                               type="text"
                               value={transferForm.reference || ''}
@@ -11594,16 +13279,16 @@ export default function App() {
                           </div>
                         </div>
                         <div className="p-4 bg-yellow-50 border-2 border-yellow-200 rounded-2xl text-left">
-                          <p className="text-xs font-bold text-yellow-700">Verifique que la transferencia se haya realizado correctamente antes de confirmar esta venta.</p>
+                          <p className="text-xs font-bold text-yellow-700">{t.transferVerificationNotice}</p>
                         </div>
                       </div>
                     ) : paymentMethod === 'dolares' ? (
                       <div className="space-y-6">
-                        <label className="text-2xl font-bold text-gray-700 block">Cobro en Dólares (USD):</label>
+                        <label className="text-2xl font-bold text-gray-700 block">{t.usdPayment}</label>
                         <div className="bg-green-50 p-8 rounded-[2rem] border-2 border-green-200 shadow-inner space-y-6">
                           <div className="flex justify-between items-center bg-white p-4 rounded-2xl border-2 border-green-100">
                              <div className="text-left">
-                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Tasa de Cambio</p>
+                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{t.exchangeRate}</p>
                                <div className="flex items-center gap-2">
                                  <span className="font-black text-green-600">1 USD =</span>
                                  <input 
@@ -11616,13 +13301,13 @@ export default function App() {
                                </div>
                              </div>
                              <div className="text-right">
-                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Total en USD</p>
+                               <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{t.totalInUsd}</p>
                                <p className="text-2xl font-black text-gray-800">${(total / usdRate).toFixed(2)}</p>
                              </div>
                           </div>
 
                           <div className="space-y-2">
-                            <label className="text-[10px] font-black uppercase text-green-700 tracking-widest pl-1">Efectivo Recibido (USD)</label>
+                            <label className="text-[10px] font-black uppercase text-green-700 tracking-widest pl-1">{t.receivedUsd}</label>
                             <div className="relative">
                               <DollarSign className="absolute left-4 top-1/2 -translate-y-1/2 text-green-400" size={24} />
                               <input 
@@ -11642,7 +13327,7 @@ export default function App() {
                               animate={{ opacity: 1, y: 0 }}
                               className="bg-white p-6 rounded-2xl border-2 border-yellow-400 shadow-lg text-center"
                             >
-                              <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-1">Devuelta en Pesos (DOP)</p>
+                              <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-1">{t.changeInDop}</p>
                               <p className="text-4xl font-black text-red-600">
                                 ${(parseFloat(usdPaidAmount) * usdRate - total).toFixed(2)}
                               </p>
@@ -11654,12 +13339,12 @@ export default function App() {
                     ) : (
                       <>
                         <div className="mb-6 p-4 bg-blue-50 border-2 border-blue-100 rounded-2xl text-left">
-                          <div className="text-[10px] font-black text-blue-600 uppercase tracking-widest mb-1">Nombre Facturado a:</div>
+                          <div className="text-[10px] font-black text-blue-600 uppercase tracking-widest mb-1">{t.billedTo}</div>
                           <div className="flex items-center justify-between">
                             <span className="text-xl font-black text-gray-800 uppercase italic">
                               {selectedCustomerId 
                                 ? customersList.find(c => c.id === selectedCustomerId)?.name 
-                                : 'CLIENTE GENÉRICO'}
+                                : t.genericClient}
                             </span>
                             <button 
                               onClick={() => {
@@ -11668,7 +13353,7 @@ export default function App() {
                               }}
                               className="text-xs font-bold text-blue-600 hover:underline"
                             >
-                              Cambiar
+                              {t.changeClient}
                             </button>
                           </div>
                           {selectedCustomerId && customersList.find(c => c.id === selectedCustomerId)?.rnc && (
@@ -11676,12 +13361,12 @@ export default function App() {
                           )}
                           {selectedCustomerId && customersList.find(c => c.id === selectedCustomerId)?.discountPercentage ? (
                             <div className="text-xs font-black text-green-600 uppercase mt-1">
-                              Descuento Aplicado: {customersList.find(c => c.id === selectedCustomerId)?.discountPercentage}%
+                              {t.customerDiscountLabel}: {customersList.find(c => c.id === selectedCustomerId)?.discountPercentage}%
                             </div>
                           ) : null}
                         </div>
                         <div className="flex items-center justify-between gap-4">
-                          <label className="text-2xl font-bold text-gray-700 whitespace-nowrap">Pagó Con:</label>
+                          <label className="text-2xl font-bold text-gray-700 whitespace-nowrap">{t.paidWith}</label>
                           <div className="relative flex-1">
                             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-green-700 font-black text-2xl">$</span>
                             <input 
@@ -11694,7 +13379,7 @@ export default function App() {
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-4">
-                          <label className="text-2xl font-bold text-gray-700 whitespace-nowrap">Su Cambio:</label>
+                          <label className="text-2xl font-bold text-gray-700 whitespace-nowrap">{t.yourChange}</label>
                           <div className="flex-1 text-left">
                             <span className="text-4xl font-black text-green-600">
                               ${change.toFixed(2)}
@@ -11719,7 +13404,7 @@ export default function App() {
                   </div>
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">F1</div>
-                    <div className="font-bold leading-tight">Cobrar e Imprimir Ticket</div>
+                    <div className="font-bold leading-tight">{t.chargeAndPrint}</div>
                   </div>
                 </button>
 
@@ -11732,7 +13417,7 @@ export default function App() {
                   </div>
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">F3</div>
-                    <div className="font-bold leading-tight">Cobrar y Enviar WhatsApp</div>
+                    <div className="font-bold leading-tight">{t.chargeAndWhatsApp}</div>
                   </div>
                 </button>
 
@@ -11745,7 +13430,7 @@ export default function App() {
                   </div>
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">F2</div>
-                    <div className="font-bold leading-tight">Cobrar solo registrando la venta</div>
+                    <div className="font-bold leading-tight">{t.chargeOnly}</div>
                   </div>
                 </button>
 
@@ -11758,7 +13443,7 @@ export default function App() {
                   </div>
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">F5</div>
-                    <div className="font-bold leading-tight">Descargar Factura en PDF</div>
+                    <div className="font-bold leading-tight">{t.downloadPdfInvoice}</div>
                   </div>
                 </button>
 
@@ -11771,7 +13456,7 @@ export default function App() {
                   </div>
                   <div className="text-left">
                     <div className="text-[10px] font-black opacity-60">ESC</div>
-                    <div className="font-bold leading-tight">Cancelar</div>
+                    <div className="font-bold leading-tight">{t.cancel}</div>
                   </div>
                 </button>
 
@@ -11785,13 +13470,13 @@ export default function App() {
                     <FileText size={20} className={saleNote ? 'text-yellow-600' : 'text-gray-400'} />
                     <div className="text-left">
                       <div className="text-[10px] font-black opacity-60">F4</div>
-                      <div className="font-bold leading-tight">{saleNote ? 'Editar Nota' : 'Ingresar notas'}</div>
+                      <div className="font-bold leading-tight">{saleNote ? t.editNotes : t.ticketNotes}</div>
                     </div>
                     {saleNote && <div className="ml-auto w-2 h-2 bg-yellow-400 rounded-full animate-pulse" />}
                   </button>
 
                   <div className="text-center">
-                    <h4 className="text-blue-900 font-black uppercase text-sm mb-1">Total de Artículos:</h4>
+                    <h4 className="text-blue-900 font-black uppercase text-sm mb-1">{t.totalArticles}</h4>
                     <div className="text-6xl font-black text-blue-700">{totalItems}</div>
                   </div>
                 </div>
@@ -11808,7 +13493,7 @@ export default function App() {
                       onClick={() => setShowNoteDialog(false)}
                       className="absolute inset-0 bg-blue-900/40 backdrop-blur-sm"
                     />
-                    <motion.div
+                    <motion.div 
                       initial={{ scale: 0.9, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
                       exit={{ scale: 0.9, opacity: 0 }}
@@ -11817,7 +13502,7 @@ export default function App() {
                       <div className="flex justify-between items-center mb-6">
                         <div className="flex items-center gap-3 text-blue-600">
                           <FileText size={24} />
-                          <h3 className="text-2xl font-black uppercase tracking-tighter italic">Nota del Ticket</h3>
+                          <h3 className="text-2xl font-black uppercase tracking-tighter italic">{t.ticketNoteTitle}</h3>
                         </div>
                         <button onClick={() => setShowNoteDialog(false)} className="text-gray-400">
                           <X size={24} />
@@ -11825,7 +13510,7 @@ export default function App() {
                       </div>
 
                       <div className="space-y-4">
-                        <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">Escriba una nota especial para imprimir en el ticket:</p>
+                        <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">{t.ticketNotePrompt}</p>
                         <textarea 
                           autoFocus
                           value={saleNote || ''}
@@ -11840,7 +13525,7 @@ export default function App() {
                         onClick={() => setShowNoteDialog(false)}
                         className="w-full mt-8 bg-blue-600 text-white py-4 rounded-2xl font-black text-xl shadow-[0_6px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none transition-all"
                       >
-                        GUARDAR NOTA
+                        {t.saveNote}
                       </button>
                     </motion.div>
                   </div>
@@ -11863,15 +13548,15 @@ export default function App() {
                     >
                       <CheckCircle size={120} className="mb-6" />
                     </motion.div>
-                    <h2 className="text-5xl font-black mb-2 italic">¡VENTA EXITOSA!</h2>
-                    <p className="text-green-100 font-bold text-xl">Procesando transacción...</p>
+                    <h2 className="text-5xl font-black mb-2 italic">{t.saleSuccess}</h2>
+                    <p className="text-green-100 font-bold text-xl">{t.printingReceipt}</p>
                     {saleNote && (
                       <motion.div 
                         initial={{ opacity: 0, y: 20 }}
                         animate={{ opacity: 1, y: 0 }}
                         className="mt-6 p-4 bg-white/20 rounded-2xl border border-white/30 max-w-sm"
                       >
-                        <p className="text-[10px] font-black uppercase tracking-widest text-yellow-300 mb-1">Nota en Ticket:</p>
+                        <p className="text-[10px] font-black uppercase tracking-widest text-yellow-300 mb-1">{t.ticketNoteTitle}:</p>
                         <p className="font-bold text-sm italic">"{saleNote}"</p>
                       </motion.div>
                     )}
@@ -11911,9 +13596,9 @@ export default function App() {
                     <div className="bg-white/20 p-2 rounded-xl">
                       <FileText size={24} />
                     </div>
-                    <span className="text-xs font-black uppercase tracking-widest text-orange-200">Cotización Formal</span>
+                    <span className="text-xs font-black uppercase tracking-widest text-orange-200">{t.quotationFormal}</span>
                   </div>
-                  <h2 className="text-5xl font-black italic tracking-tighter uppercase leading-none">PRESUPUESTO</h2>
+                  <h2 className="text-5xl font-black italic tracking-tighter uppercase leading-none">{t.budgetTitle}</h2>
                   <p className="text-orange-200 font-bold opacity-80 mt-1">ID: #{viewingQuotation.id.toString().slice(-8)}</p>
                 </div>
                 <button onClick={() => setViewingQuotation(null)} className="relative z-10 bg-white/20 hover:bg-white/30 p-3 rounded-full transition-colors">
@@ -11925,14 +13610,14 @@ export default function App() {
                 <div className="grid grid-cols-2 gap-8 mb-8 bg-white p-6 rounded-[2rem] border-2 border-orange-100 shadow-sm">
                   <div className="space-y-4">
                     <div className="flex flex-col">
-                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">Vendedor</span>
+                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">{t.seller}</span>
                       <div className="flex items-center gap-2 mt-1">
                         <User className="text-orange-400" size={16} />
                         <span className="font-bold text-gray-800 uppercase">{ticketConfig.storeName}</span>
                       </div>
                     </div>
                     <div className="flex flex-col">
-                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">Emisión</span>
+                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">{t.issuedDate}</span>
                       <div className="flex items-center gap-2 mt-1 text-gray-600 font-bold">
                         <Calendar size={16} />
                         <span>{new Date(viewingQuotation.createdAt).toLocaleDateString()}</span>
@@ -11941,14 +13626,14 @@ export default function App() {
                   </div>
                   <div className="space-y-4">
                     <div className="flex flex-col">
-                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">Cliente</span>
+                      <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest pl-1">{t.navClientes}</span>
                       <div className="flex items-center gap-2 mt-1">
                         <Users className="text-orange-400" size={16} />
                         <span className="font-bold text-gray-800 uppercase">{viewingQuotation.customerName}</span>
                       </div>
                     </div>
                     <div className="flex flex-col">
-                      <span className="text-[10px] font-black uppercase text-red-400 tracking-widest pl-1">Vencimiento</span>
+                      <span className="text-[10px] font-black uppercase text-red-400 tracking-widest pl-1">{t.expirationDate}</span>
                       <div className="flex items-center gap-2 mt-1 text-red-600 font-bold">
                         <Clock size={16} />
                         <span>{new Date(viewingQuotation.validUntil).toLocaleDateString()}</span>
@@ -11959,7 +13644,7 @@ export default function App() {
 
                 <div className="bg-white rounded-[2rem] border-2 border-orange-100 shadow-sm overflow-hidden mb-8">
                   <div className="bg-orange-50 px-6 py-4 border-b-2 border-orange-100 flex justify-between items-center">
-                    <span className="text-xs font-black uppercase tracking-widest text-orange-600">Detalle de Productos</span>
+                    <span className="text-xs font-black uppercase tracking-widest text-orange-600">{t.productDetails}</span>
                     <span className="bg-orange-600 text-white px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest">
                       {viewingQuotation.items.length} Refs
                     </span>
@@ -11979,7 +13664,7 @@ export default function App() {
                   </div>
                   <div className="bg-gray-50 p-6 border-t-2 border-orange-100 space-y-2">
                     <div className="flex justify-between text-xs font-bold text-gray-400 uppercase tracking-widest">
-                      <span>Subtotal</span>
+                      <span>{t.subtotal}</span>
                       <span className="text-gray-800 font-black">${(viewingQuotation.total / (viewingQuotation.itbis > 0 ? 1.18 : 1)).toFixed(2)}</span>
                     </div>
                     {viewingQuotation.itbis > 0 && (
@@ -11989,16 +13674,16 @@ export default function App() {
                       </div>
                     )}
                     <div className="flex justify-between items-center pt-2 text-3xl font-black text-orange-600 tracking-tighter uppercase italic">
-                      <span>Total Garantizado</span>
+                      <span>{t.guaranteedTotal}</span>
                       <span>${viewingQuotation.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="bg-orange-100/50 p-6 rounded-[2rem] border-2 border-orange-200 border-dashed text-center">
-                  <p className="text-xs font-black uppercase tracking-widest text-orange-700 italic mb-1">Nota Legal</p>
+                  <p className="text-xs font-black uppercase tracking-widest text-orange-700 italic mb-1">{t.legalNote}</p>
                   <p className="text-[10px] font-bold text-orange-600 leading-tight">
-                    Precios sujetos a cambio sin previo aviso. Esta cotización es informativa y no garantiza disponibilidad de stock hasta el momento de la facturación formal. Válido por 15 días calendario.
+                    {t.quotationLegalText}
                   </p>
                 </div>
               </div>
@@ -12008,7 +13693,7 @@ export default function App() {
                   onClick={() => handlePrintQuotation(viewingQuotation)}
                   className="flex items-center justify-center gap-3 bg-gray-100 hover:bg-gray-200 text-gray-700 py-5 rounded-2xl font-black uppercase tracking-widest transition-all"
                 >
-                  <Printer size={24} /> Imprimir
+                  <Printer size={24} /> {t.print}
                 </button>
                 <button 
                   onClick={() => handleShareQuotationWhatsApp(viewingQuotation)}
@@ -12020,7 +13705,7 @@ export default function App() {
                   onClick={() => convertQuotationToCart(viewingQuotation)}
                   className="flex items-center justify-center gap-3 bg-orange-600 hover:bg-orange-500 text-white py-5 rounded-2xl font-black uppercase tracking-widest shadow-[0_6px_0_0_rgba(154,52,18,1)] active:translate-y-1 active:shadow-none transition-all"
                 >
-                  <ShoppingCart size={24} /> Facturar
+                  <ShoppingCart size={24} /> {t.billQuote}
                 </button>
               </div>
             </motion.div>
@@ -12050,7 +13735,7 @@ export default function App() {
                   <div className="bg-red-600 p-3 rounded-2xl text-white">
                     <Clock size={24} />
                   </div>
-                  <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic">Nueva Cuenta en Espera</h3>
+                  <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic">{t.holdAccountTitle}</h3>
                 </div>
                 <button 
                   onClick={() => setShowHoldDialog(false)}
@@ -12062,7 +13747,7 @@ export default function App() {
 
               <div className="space-y-4">
                 <div>
-                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">Identificador de la Cuenta:</label>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">{t.accountIdentifier}</label>
                   <div className="relative">
                     <div className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400">
                       <Tag size={20} />
@@ -12080,7 +13765,7 @@ export default function App() {
                       className="w-full bg-gray-50 border-2 border-gray-100 rounded-2xl py-4 pl-12 pr-4 font-bold text-gray-800 outline-none focus:border-red-600 transition-all text-lg"
                     />
                   </div>
-                  <p className="mt-2 text-[10px] font-bold text-gray-400 italic">Este nombre te ayudará a encontrar la cuenta más tarde.</p>
+                  <p className="mt-2 text-[10px] font-bold text-gray-400 italic">{t.accountIdentifierHint}</p>
                 </div>
               </div>
 
@@ -12089,13 +13774,13 @@ export default function App() {
                   onClick={() => setShowHoldDialog(false)}
                   className="bg-gray-100 hover:bg-gray-200 text-gray-600 py-4 rounded-2xl font-black text-lg transition-all"
                 >
-                  CANCELAR
+                  {t.cancel}
                 </button>
                 <button 
                   onClick={confirmHoldCart}
                   className="bg-red-600 hover:bg-red-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all"
                 >
-                  GUARDAR
+                  {t.save}
                 </button>
               </div>
             </motion.div>
@@ -12129,8 +13814,8 @@ export default function App() {
                     <FileText size={24} />
                   </div>
                   <div>
-                    <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic leading-none">NOTA EN PRE-CUENTA</h3>
-                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-1">Opcional antes de imprimir</p>
+                    <h3 className="text-2xl font-black text-gray-800 tracking-tighter uppercase italic leading-none">{t.preReceiptNoteTitle}</h3>
+                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-1">{t.preReceiptNoteSubtitle}</p>
                   </div>
                 </div>
                 <button 
@@ -12146,7 +13831,7 @@ export default function App() {
 
               <div className="space-y-4">
                 <div>
-                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">Escribe un comentario o aclaratoria para el cliente:</label>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">{t.preReceiptNotePrompt}</label>
                   <textarea 
                     autoFocus
                     value={preCuentaNote}
@@ -12173,12 +13858,12 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">Enviar a la Impresora / Formato:</label>
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-2 px-1">{t.preReceiptFormat}</label>
                   <div className="grid grid-cols-3 gap-2">
                     {[
-                      { id: '80mm', label: 'Caja 80mm', icon: '📠' },
-                      { id: '58mm', label: 'Cocina 58mm', icon: '🍳' },
-                      { id: 'office', label: 'Carta/A4', icon: '📄' }
+                      { id: '80mm', label: t.box80mm, icon: '📠' },
+                      { id: '58mm', label: t.kitchen58mm, icon: '🍳' },
+                      { id: 'office', label: t.letterA4, icon: '📄' }
                     ].map((opt) => (
                       <button
                         key={opt.id}
@@ -12209,7 +13894,7 @@ export default function App() {
                   }}
                   className="bg-gray-100 hover:bg-gray-200 text-gray-600 py-4 rounded-2xl font-black text-lg transition-all"
                 >
-                  CANCELAR
+                  {t.cancel}
                 </button>
                 <button 
                   onClick={() => {
@@ -12221,7 +13906,7 @@ export default function App() {
                   }}
                   className="bg-red-600 hover:bg-red-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
                 >
-                  <Printer size={20} /> IMPRIMIR
+                  <Printer size={20} /> {t.print}
                 </button>
               </div>
             </motion.div>
@@ -12261,7 +13946,7 @@ export default function App() {
                     })()}
                   </div>
                   <div>
-                    <h3 className="text-3xl font-black uppercase italic tracking-tighter">Historial de Pagos</h3>
+                    <h3 className="text-3xl font-black uppercase italic tracking-tighter">{t.paymentHistory}</h3>
                     <p className="font-bold opacity-80">
                       {financingsList.find(x => x.id === viewingHistoryId)?.customerName}
                     </p>
@@ -12281,7 +13966,7 @@ export default function App() {
                       return (
                         <div className="text-center py-20 opacity-20">
                           <History size={80} className="mx-auto mb-4" />
-                          <p className="text-2xl font-black uppercase tracking-widest">Sin pagos registrados</p>
+                          <p className="text-2xl font-black uppercase tracking-widest">{t.noPaymentsRegistered}</p>
                         </div>
                       );
                     }
@@ -12290,11 +13975,11 @@ export default function App() {
                       <>
                         <div className="grid grid-cols-2 gap-4 mb-8">
                           <div className="bg-yellow-50 p-4 rounded-2xl border-2 border-yellow-100 text-center">
-                            <span className="text-[10px] font-black uppercase text-yellow-600 block mb-1">Monto de Venta</span>
+                            <span className="text-[10px] font-black uppercase text-yellow-600 block mb-1">{t.saleAmount}</span>
                             <span className="text-xl font-black text-gray-800">${f.totalAmount.toFixed(2)}</span>
                           </div>
                           <div className="bg-red-50 p-4 rounded-2xl border-2 border-red-100 text-center">
-                            <span className="text-[10px] font-black uppercase text-red-600 block mb-1">Saldo Pendiente</span>
+                            <span className="text-[10px] font-black uppercase text-red-600 block mb-1">{t.remainingBalance}</span>
                             <span className="text-xl font-black text-red-600">${f.remainingAmount.toFixed(2)}</span>
                           </div>
                         </div>
@@ -12319,7 +14004,7 @@ export default function App() {
                               </div>
                               <div className="text-right">
                                 <div className="text-xl font-black text-green-600">+ ${p.amount.toFixed(2)}</div>
-                                <div className="text-[9px] font-black uppercase text-gray-300 tracking-widest">Confirmado</div>
+                                <div className="text-[9px] font-black uppercase text-gray-300 tracking-widest">{t.confirmedPayment}</div>
                               </div>
                             </motion.div>
                           ))}
@@ -12335,7 +14020,7 @@ export default function App() {
                   onClick={() => setViewingHistoryId(null)}
                   className="bg-yellow-500 text-white px-12 py-4 rounded-2xl font-black uppercase tracking-widest shadow-[0_5px_0_0_rgba(202,138,4,1)] active:translate-y-1 active:shadow-none transition-all flex items-center gap-2"
                 >
-                  Cerrar Historial
+                  {t.closeHistory}
                 </button>
               </div>
             </motion.div>
@@ -12360,8 +14045,8 @@ export default function App() {
             >
               <div className="bg-gradient-to-r from-blue-600 to-blue-400 p-8 text-white relative text-center">
                 <Ticket size={48} className="mx-auto mb-4 opacity-50" />
-                <h3 className="text-3xl font-black uppercase italic tracking-tighter">Asignar Turno</h3>
-                <p className="font-bold opacity-80">Seleccione un empleado de su Personal de Trabajo</p>
+                <h3 className="text-3xl font-black uppercase italic tracking-tighter">{t.assignTurn}</h3>
+                <p className="font-bold opacity-80">{t.selectEmployeePrompt}</p>
               </div>
 
               {(() => {
@@ -12376,7 +14061,7 @@ export default function App() {
                   <>
                     <div className="p-8 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
                       <div>
-                        <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-2">Nombre del Empleado Responsable</label>
+                        <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-2">{t.responsibleEmployeeName}</label>
                         <input 
                           type="text"
                           value={manualTurnEmployeeName}
@@ -12384,7 +14069,7 @@ export default function App() {
                             setManualTurnEmployeeName(e.target.value);
                             setSelectedTurnEmployeeId(null);
                           }}
-                          placeholder="Escriba o seleccione un empleado abajo..."
+                          placeholder={t.typeOrSelectEmployee}
                           className="w-full bg-gray-50 border-2 border-gray-200 rounded-2xl p-4 font-bold text-gray-800 focus:border-blue-500 outline-none transition-all shadow-sm uppercase"
                           autoFocus
                         />
@@ -12398,7 +14083,7 @@ export default function App() {
                               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                               <input 
                                 type="text"
-                                placeholder="Buscar por nombre..."
+                                placeholder={t.searchByName}
                                 value={turnEmployeeSearch}
                                 onChange={(e) => setTurnEmployeeSearch(e.target.value)}
                                 className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-gray-700 outline-none focus:border-blue-500"
@@ -12410,14 +14095,14 @@ export default function App() {
                               onChange={(e) => setTurnEmployeeAreaFilter(e.target.value)}
                               className="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-[10px] font-black uppercase text-gray-600 outline-none"
                             >
-                              <option value="Todos">Todas las Áreas</option>
+                              <option value="Todos">{t.allAreas}</option>
                               {employeeAreas.map(area => (
                                 <option key={area} value={area}>{area}</option>
                               ))}
                             </select>
                           </div>
 
-                          <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-1">Seleccione del Personal de Trabajo:</label>
+                          <label className="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-1">{t.selectFromStaff}</label>
                           <div className="grid grid-cols-2 gap-3 max-h-56 overflow-y-auto p-1 custom-scrollbar">
                             {modalFilteredEmployees.map(emp => (
                               <button
@@ -12450,7 +14135,7 @@ export default function App() {
 
                             {modalFilteredEmployees.length === 0 && (
                               <div className="col-span-2 py-6 text-center text-[10px] font-black uppercase text-gray-400 tracking-widest bg-gray-50 rounded-xl border border-dashed border-gray-200">
-                                Ningún empleado coincide
+                                {t.noEmployeeMatch}
                               </div>
                             )}
                           </div>
@@ -12459,7 +14144,7 @@ export default function App() {
 
                       {employeesList.length === 0 && (
                         <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 text-center text-amber-800">
-                          <p className="text-xs font-black uppercase tracking-wider mb-1">¡No tiene personal registrado!</p>
+                          <p className="text-xs font-black uppercase tracking-wider mb-1">{t.noStaffRegistered}</p>
                           <p className="text-[10px] font-bold leading-normal">
                             Puede registrar su equipo con fotos y áreas organizacionales en 
                             <strong className="block mt-1">PANEL DE USUARIOS &gt; PERSONAL DE TRABAJO</strong>
@@ -12473,14 +14158,156 @@ export default function App() {
                         onClick={() => setShowTurnEmployeeDialog(false)}
                         className="flex-1 py-4 rounded-2xl font-black uppercase tracking-widest text-gray-400 hover:text-gray-600 transition-all font-bold"
                       >
-                        Cancelar
+                        {t.cancel}
                       </button>
                       <button 
                         onClick={handleConfirmGenerateTurn}
                         disabled={isProcessingTurn || !manualTurnEmployeeName.trim()}
                         className={`flex-1 ${isProcessingTurn || !manualTurnEmployeeName.trim() ? 'bg-gray-400 cursor-not-allowed shadow-none translate-y-1' : 'bg-blue-600 shadow-[0_5px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none'} text-white py-4 rounded-2xl font-black uppercase tracking-widest transition-all`}
                       >
-                        {isProcessingTurn ? 'Generando...' : 'Generar Turno'}
+                        {isProcessingTurn ? t.generating : t.generateTurn}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Finalizar Turno de Trabajo */}
+      <AnimatePresence>
+        {showFinishShiftModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/75 backdrop-blur-md z-[260] flex items-center justify-center p-4"
+            onClick={() => setShowFinishShiftModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, y: 24 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.92, y: 24 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white w-full max-w-2xl rounded-[2.5rem] shadow-2xl border-4 border-purple-500 overflow-hidden flex flex-col max-h-[92vh]"
+            >
+              {(() => {
+                const cutoffEnd = finishShiftCutoffTime || new Date().toISOString();
+                const cashierLabel = currentUser?.name || currentUser?.username || 'Cajero';
+                const modalReport = computeCorteReportData(activeShiftStart, cutoffEnd, cashierLabel, 'Cierre de Turno', initialCash);
+                const expectedCash = Number(initialCash || 0) + Number(modalReport.summary.cash || 0) + Number(modalReport.summary.dolares || 0);
+                const cashDiff = countedCash - (Number(initialCash || 0) + Number(modalReport.summary.cash || 0));
+
+                return (
+                  <>
+                    <div className="bg-gradient-to-r from-purple-700 to-indigo-600 p-6 sm:p-8 text-white flex justify-between items-start gap-4">
+                      <div>
+                        <span className="text-[10px] font-black uppercase tracking-widest text-purple-200 block mb-1">Cierre de Turno de Caja</span>
+                        <h3 className="text-2xl sm:text-3xl font-black uppercase italic tracking-tighter leading-none">Finalizar Turno</h3>
+                        <p className="text-xs font-bold text-purple-100 mt-2">
+                          Cajero: <span className="uppercase text-yellow-300 font-black">{cashierLabel}</span>
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setShowFinishShiftModal(false)}
+                        className="bg-white/15 hover:bg-white/25 p-2.5 rounded-full transition-colors cursor-pointer"
+                      >
+                        <X size={22} />
+                      </button>
+                    </div>
+
+                    <div className="p-6 sm:p-8 overflow-y-auto custom-scrollbar space-y-5">
+                      {/* Horario exacto congelado del corte */}
+                      <div className="bg-purple-50 border-2 border-purple-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <span className="block text-[9px] font-black uppercase text-purple-500 tracking-widest">Inicio de Turno</span>
+                          <span className="font-black text-gray-800 text-sm">{formatShiftDateTime(activeShiftStart)}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] font-black uppercase text-purple-500 tracking-widest">Hora Exacta de Corte</span>
+                          <span className="font-black text-purple-900 text-sm">{formatShiftDateTime(cutoffEnd)}</span>
+                        </div>
+                      </div>
+
+                      {/* Resumen numérico del rango */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="bg-gray-50 border border-gray-200 rounded-2xl p-3">
+                          <span className="block text-[9px] font-black uppercase text-gray-400">Facturado Turno</span>
+                          <span className="text-lg font-black text-gray-800">${modalReport.profitMetrics.collectedSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          <span className="block text-[9px] font-bold text-gray-400">{modalReport.validSalesCount} ventas</span>
+                        </div>
+                        <div className="bg-yellow-50 border border-yellow-200 rounded-2xl p-3">
+                          <span className="block text-[9px] font-black uppercase text-yellow-700">Balance Esperado</span>
+                          <span className="text-lg font-black text-red-700">${expectedCash.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          <span className="block text-[9px] font-bold text-yellow-700">Base + Efectivo + USD</span>
+                        </div>
+                        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3">
+                          <span className="block text-[9px] font-black uppercase text-blue-600">Bancos / Tarjetas</span>
+                          <span className="text-lg font-black text-blue-700">${(modalReport.summary.card + modalReport.summary.transfer).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          <span className="block text-[9px] font-bold text-blue-500">Gastos: -${modalReport.summary.expenses.toFixed(2)}</span>
+                        </div>
+                        <div className="bg-green-50 border-2 border-green-300 rounded-2xl p-3">
+                          <span className="block text-[9px] font-black uppercase text-green-700">Ganancia Real Turno</span>
+                          <span className="text-lg font-black text-green-700">${modalReport.profitMetrics.netProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                          <span className="block text-[9px] font-bold text-green-600">Beneficio neto</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 border border-gray-200 rounded-2xl px-4 py-3 text-xs">
+                        <span className="font-bold text-gray-500 uppercase">Efectivo contado en arqueo: <strong className="text-gray-800">${countedCash.toFixed(2)}</strong></span>
+                        <span className={`font-black uppercase ${cashDiff === 0 ? 'text-blue-600' : cashDiff > 0 ? 'text-green-600' : 'text-red-600'}`}>
+                          Diferencia: {cashDiff > 0 ? '+' : ''}${cashDiff.toFixed(2)} ({cashDiff === 0 ? 'Cuadre Exacto' : cashDiff > 0 ? 'Sobrante' : 'Faltante'})
+                        </span>
+                      </div>
+
+                      {/* Descarga PDF / Imprimir con el rango exacto */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleExportCortePDF({ startIso: activeShiftStart, endIso: cutoffEnd, cashier: cashierLabel, label: 'Cierre de Turno' })}
+                          className="w-full bg-red-600 hover:bg-red-700 text-white py-3.5 px-4 rounded-2xl font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_4px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all cursor-pointer"
+                        >
+                          <FileText size={18} /> Descargar Reporte PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintCorteDeCaja({ startIso: activeShiftStart, endIso: cutoffEnd, cashier: cashierLabel, label: 'Cierre de Turno' })}
+                          className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3.5 px-4 rounded-2xl font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none transition-all cursor-pointer"
+                        >
+                          <Printer size={18} /> Imprimir Reporte
+                        </button>
+                      </div>
+
+                      <label className="flex items-center gap-3 bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={switchCashierAfterFinish}
+                          onChange={(e) => setSwitchCashierAfterFinish(e.target.checked)}
+                          className="w-5 h-5 accent-purple-600 cursor-pointer"
+                        />
+                        <div className="text-xs">
+                          <span className="font-black text-amber-900 uppercase block">Cambiar de cajero al finalizar</span>
+                          <span className="font-bold text-amber-700">Reinicia la cuenta en $0.00 y abre la pantalla de acceso para el nuevo cajero.</span>
+                        </div>
+                      </label>
+                    </div>
+
+                    <div className="p-6 bg-gray-50 border-t-2 border-gray-100 flex flex-col sm:flex-row gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowFinishShiftModal(false)}
+                        className="sm:w-1/3 py-4 rounded-2xl font-black uppercase tracking-widest text-gray-500 bg-gray-200 hover:bg-gray-300 transition-all cursor-pointer text-xs"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmFinishShift}
+                        className="sm:w-2/3 py-4 px-6 rounded-2xl font-black uppercase tracking-wider text-white bg-purple-600 hover:bg-purple-700 shadow-[0_5px_0_0_rgba(126,34,206,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer text-sm"
+                      >
+                        <LogOut size={18} /> Confirmar Finalizar Turno y Reiniciar Cuenta
                       </button>
                     </div>
                   </>
@@ -12495,15 +14322,15 @@ export default function App() {
       <footer className="max-w-[1800px] mx-auto px-4 lg:px-6 pb-12 flex flex-col sm:flex-row justify-between items-center gap-4 text-gray-400 font-bold text-sm">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
-            <User size={16} /> Cajero: <span className="text-red-600 italic uppercase">{currentUser?.name || 'Invitado'}</span>
+            <User size={16} /> {t.cashier}: <span className="text-red-600 italic uppercase">{currentUser?.name || t.guest}</span>
           </div>
           <div className="h-4 w-px bg-gray-300" />
           <div className="flex items-center gap-2">
-            <Package size={16} /> Terminal: <span className="text-red-600">POS-01</span>
+            <Package size={16} /> {t.terminal}: <span className="text-red-600">POS-01</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          Estado del Sistema: <span className="flex items-center gap-1 text-green-600"><CheckCircle size={14} /> {isSyncing ? 'Sincronizando...' : 'En Línea'}</span>
+          {t.systemStatus}: <span className="flex items-center gap-1 text-green-600"><CheckCircle size={14} /> {isSyncing ? t.syncing : t.online}</span>
         </div>
       </footer>
 

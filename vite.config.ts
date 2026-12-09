@@ -13,22 +13,40 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'mask-icon.svg'],
+        includeAssets: ['favicon.ico', 'icon.png'],
+        workbox: {
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}']
+        },
         manifest: {
+          id: '/',
           name: 'Y.G Facturación',
-          short_name: 'YG Facturacion',
-          description: 'Sistema Profesional de Facturación y POS para Y.G Facturación',
+          short_name: 'Y.G',
+          description: 'Sistema Profesional de Facturación y Punto de Venta optimizado para escritorio.',
           theme_color: '#b91c1c',
+          background_color: '#ffffff',
+          display: 'standalone',
+          orientation: 'any',
+          start_url: '/',
+          scope: '/',
           icons: [
             {
-              src: 'https://picsum.photos/seed/shop/192/192',
+              src: '/icon.png',
               sizes: '192x192',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
             },
             {
-              src: 'https://picsum.photos/seed/shop/512/512',
+              src: '/icon.png',
               sizes: '512x512',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any'
+            },
+            {
+              src: '/icon.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable'
             }
           ]
         }

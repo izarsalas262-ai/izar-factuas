@@ -1,0 +1,93 @@
+======================================================================
+GUIA PASO A PASO: INSTALACION MANUAL CON CMD (WINDOWS)
+SISTEMA DE FACTURACION E INVENTARIO Y.G
+======================================================================
+
+Sigue estos sencillos pasos desde la consola de Windows (CMD):
+
+----------------------------------------------------------------------
+PASO 1: INSTALAR NODE.JS (SI NO LO TIENES AUN)
+----------------------------------------------------------------------
+1. Entra en tu navegador a: https://nodejs.org/
+2. Descarga la version recomendada "LTS".
+3. Abre el archivo descargado e instalalo haciendo clic en "Next > Next > Install".
+
+Para comprobar que esta instalado, abre CMD y escribe:
+  node -v
+  npm -v
+(Te mostrara el numero de version).
+
+
+----------------------------------------------------------------------
+PASO 2: ABRIR LA CONSOLA CMD EN LA CARPETA DEL SISTEMA
+----------------------------------------------------------------------
+Opcion rapida:
+1. Abre la carpeta donde descomprimiste este sistema.
+2. Haz clic en la barra de direcciones de la carpeta (arriba donde se ve la ruta).
+3. Escribe: cmd y presiona ENTER.
+Se abrira la consola CMD directamente ubicada en la carpeta del sistema.
+
+Opcion tradicional:
+Presiona las teclas Windows + R, escribe cmd y presiona Enter.
+Luego navega con el comando 'cd' hasta la carpeta. Ejemplo:
+  cd "C:\Users\TuUsuario\Desktop\yg-facturacion"
+
+
+----------------------------------------------------------------------
+PASO 3: INSTALAR LAS DEPENDENCIAS DEL SISTEMA
+----------------------------------------------------------------------
+En la ventana de CMD, escribe el siguiente comando y presiona ENTER:
+
+  npm install
+
+(Espera unos segundos a que termine de descargar los paquetes).
+
+
+----------------------------------------------------------------------
+PASO 4: CREAR EL INSTALADOR CLASICO DE WINDOWS (.EXE)
+----------------------------------------------------------------------
+En la misma ventana de CMD, ejecuta:
+
+  npm run desktop:build
+
+Este comando:
+1. Compila el sistema para escritorio.
+2. Empaqueta el instalador clasico con el icono oficial y el asistente de 5 pantallas.
+
+Al terminar veras el mensaje indicando que el instalador esta listo.
+
+
+----------------------------------------------------------------------
+PASO 5: UBICACION DEL INSTALADOR CREADO
+----------------------------------------------------------------------
+Tu instalador listo estara dentro de la carpeta:
+  dist-electron\YG_Facturacion_Setup.exe
+
+Ahora puedes:
+- Hacer doble clic en "YG_Facturacion_Setup.exe" para instalarlo en esta PC.
+- O copiar "YG_Facturacion_Setup.exe" a una memoria USB e instalarlo en cualquier otra computadora con Windows todas las veces que quieras.
+
+
+----------------------------------------------------------------------
+EL PROCESO DE INSTALACION EN WINDOWS (5 PANTALLAS):
+----------------------------------------------------------------------
+Al ejecutar "YG_Facturacion_Setup.exe", el asistente clasico te mostrara:
+1. Pantalla de Bienvenida -> Clic en "Next".
+2. Acuerdo de Licencia -> Marcar casilla "Acepto los terminos..." y clic en "Next".
+3. Carpeta de Destino -> Deja la predeterminada o cambiala y clic en "Next".
+4. Listo para Instalar -> Clic en "Install".
+5. Finalizado -> Marcar "Ejecutar Y.G Facturacion" y clic en "Finish".
+
+El sistema creara automaticamente el icono en el Escritorio y el Menu Inicio.
+
+
+----------------------------------------------------------------------
+OPCION ALTERNATIVA: EJECUTAR EL SISTEMA DIRECTO DESDE CMD (MODO SERVIDOR)
+----------------------------------------------------------------------
+Si deseas correr el sistema directamente en local para pruebas o en red local:
+En el CMD escribe:
+  npm run dev
+
+Y abre en tu navegador (Chrome o Edge):
+  http://localhost:3000
+======================================================================

@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "yg-facturacion",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Sistema de Facturación e Inventario Y.G",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -11,28 +12,59 @@
     "clean": "rimraf dist dist-electron",
     "lint": "tsc --noEmit",
     "start": "node dist/server.cjs",
-    "desktop:build": "npm run build && electron-builder --win",
+    "build:app": "vite build",
+    "build:installer": "electron-builder build --win --x64",
+    "desktop:pack": "electron-builder --win --x64",
+    "desktop:build": "vite build && electron-builder build --win --x64",
+    "desktop:build:msi": "vite build && electron-builder build --win msi --x64",
     "desktop:dev": "electron ."
   },
   "build": {
     "appId": "com.yg.facturacion",
-    "productName": "Y.G Facturación",
+    "productName": "Y.G Facturacion",
+    "compression": "normal",
+    "electronLanguages": ["es", "es-419", "en-US", "fr", "pt-BR", "pt-PT"],
+    "beforeBuild": "./scripts/before-build.cjs",
     "directories": {
       "output": "dist-electron"
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "!dist/assets/aistudio/**/*",
+      "electron/**/*",
+      "!node_modules/**/*"
     ],
     "win": {
       "target": "nsis",
-      "icon": "dist/favicon.ico"
+      "icon": "electron/icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
+      "include": "electron/installer.nsh",
       "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Y.G Facturación"
+      "createStartMenuShortcut": true,
+      "shortcutName": "Y.G Facturacion",
+      "artifactName": "YG_Facturacion_Setup.${ext}",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "deleteAppDataOnUninstall": false,
+      "license": "LICENSE.txt",
+      "runAfterFinish": true,
+      "multiLanguageInstaller": true,
+      "language": "1034",
+      "installerLanguages": ["es_ES", "en_US", "fr_FR", "pt_PT", "pt_BR"]
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Y.G Facturacion",
+      "artifactName": "YG_Facturacion_Setup.${ext}"
     }
   },
   "dependencies": {

@@ -1,47 +1,67 @@
-# Guía de Instalación Local - Y.G Facturación
+# Guía de Instalación Manual con CMD - Y.G Facturación
 
-Este sistema está preparado para ser instalado como una aplicación de escritorio (archivo .exe) en cualquier computadora con Windows (o .app en Mac).
-
-## Pasos para instalar en tu computadora:
-
-1. **Descargar el código:**
-   - En AI Studio, ve al menú de configuración (icono de engranaje) y selecciona **"Export to ZIP"**.
-   - Descomprime el archivo en tu computadora.
-
-2. **Requisitos previos:**
-   - Debes tener instalado **Node.js** (recomendado versión 18 o superior). Puedes descargarlo en [nodejs.org](https://nodejs.org/).
-
-3. **Instalar dependencias:**
-   - Abre una terminal o consola en la carpeta donde descargaste el código y ejecuta:
-     ```bash
-     npm install
-     ```
-
-4. **Crear el instalador ejecutable:**
-   - En la misma terminal, ejecuta el siguiente comando:
-     ```bash
-     npm run desktop:build
-     ```
-   - Este comando hará dos cosas:
-     - Compilará la aplicación web (`dist`) con rutas relativas para que funcione en escritorio.
-     - Creará el archivo ejecutable (`.exe`) dentro de una carpeta llamada `dist-electron`.
-
-5. **Instalar la aplicación:**
-   - Ve a la carpeta `dist-electron` y busca el archivo llamado `Y.G Facturación Setup 0.0.0.exe`.
-   - Ejecútalo para instalar el sistema en tu computadora como cualquier otro programa profesional.
+Esta guía te explica detalladamente cómo instalar y generar el instalador de escritorio de **Y.G Facturación** usando la consola de comandos de Windows (**CMD**).
 
 ---
 
-## Solución a problemas comunes:
-
-### La pantalla se queda en blanco:
-He configurado el sistema para que use rutas relativas (`base: './'`). Si antes veías una pantalla blanca, descarga nuevamente el código (Export to ZIP) y repite el proceso. Esto asegura que el programa encuentre sus archivos internos.
-
----
-
-## Opción alterna (PWA - Sin descargar nada):
-Si prefieres no descargar el código, puedes "Instalar" la aplicación directamente desde el navegador (Chrome o Edge) haciendo clic en el icono de **"Instalar Aplicación"** que aparece en la barra de direcciones mientras visualizas la aplicación compartida.
+## Requisito Previo: Node.js
+Si aún no tienes Node.js en tu computadora:
+1. Descárgalo gratuitamente en [https://nodejs.org/](https://nodejs.org/) (versión **LTS** recomendada).
+2. Ejecuta el archivo descargado e instálalo con las opciones predeterminadas (*Next > Next > Install*).
 
 ---
 
-**Nota:** El sistema utiliza Firebase para los datos, por lo que la computadora necesitará conexión a internet para sincronizar las ventas y productos, a menos que se configure una base de datos local adicional.
+## Paso 1: Abrir la consola CMD en la carpeta del sistema
+1. Extrae los archivos del proyecto en una carpeta (por ejemplo en tu Escritorio o en `C:\YG-Facturacion`).
+2. Abre la carpeta en el Explorador de Archivos de Windows.
+3. Haz un clic en la **barra de direcciones** superior (donde aparece la ruta de la carpeta), escribe `cmd` y presiona **Enter**.
+   *Se abrirá automáticamente la ventana de comandos CMD ubicada en tu carpeta.*
+
+---
+
+## Paso 2: Instalar las dependencias
+En la ventana de CMD escribe:
+```cmd
+npm install
+```
+Espera a que finalice la descarga de componentes necesarios.
+
+---
+
+## Paso 3: Generar el instalador ejecutable de Windows (.EXE)
+En la misma consola de CMD, escribe el siguiente comando:
+```cmd
+npm run desktop:build
+```
+Este comando:
+1. Compila los archivos del sistema optimizados para escritorio.
+2. Empaqueta el instalador con el icono de la empresa y el asistente clásico de 5 pasos con licencia.
+
+---
+
+## Paso 4: Obtener tu instalador
+Al terminar, encontrarás tu archivo instalador en:
+```text
+dist-electron\YG_Facturacion_Setup.exe
+```
+
+---
+
+## Paso 5: Instalar en cualquier computadora
+1. Puedes hacer doble clic en `YG_Facturacion_Setup.exe` directamente.
+2. O puedes copiar este archivo a una **memoria USB** y llevarlo a cualquier otra computadora con Windows (no necesitas volver a compilar).
+3. Se abrirá el asistente de instalación idéntico al tradicional:
+   - **Pantalla 1**: Bienvenida (*Next*).
+   - **Pantalla 2**: Acuerdo de Licencia (*Acepto los términos... > Next*).
+   - **Pantalla 3**: Selección de carpeta de instalación (*Next*).
+   - **Pantalla 4**: Confirmación e instalación (*Install*).
+   - **Pantalla 5**: Finalización con opción de ejecutar de inmediato (*Finish*).
+
+---
+
+## Modo alternativo: Ejecutar en modo servidor local
+Si solo deseas encender el sistema en la computadora para usarlo en red o navegador local sin instalar:
+```cmd
+npm run dev
+```
+Y accede desde cualquier navegador a `http://localhost:3000`.

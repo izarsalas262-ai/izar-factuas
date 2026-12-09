@@ -1,0 +1,18 @@
+ACUERDO DE LICENCIA DE USUARIO FINAL (EULA)
+Y.G FACTURACIÓN - SISTEMA DE PUNTO DE VENTA Y GESTIÓN
+
+Por favor, lea atentamente los siguientes términos antes de continuar con la instalación.
+
+1. CONCESIÓN DE LICENCIA
+Este software se proporciona para la administración, facturación, control de inventarios y punto de venta. Se otorga al usuario una licencia para instalar y utilizar el software de manera local en los equipos autorizados, de forma offline e ilimitada.
+
+2. PROPIEDAD INTELECTUAL
+El software Y.G Facturación, su código, diseño gráfico, logotipos y documentación asociada son propiedad de sus respectivos autores. El usuario tiene derecho de uso del software para las actividades operativas y comerciales de su negocio.
+
+3. PRIVACIDAD Y DATOS LOCALES
+Toda la información ingresada (productos, clientes, facturas, transacciones y ventas) se almacena de forma local y segura en el equipo del usuario. El usuario es responsable de realizar copias de seguridad periódicas de sus datos.
+
+4. GARANTÍA Y SOPORTE
+El software se entrega "tal cual" y se garantiza su funcionalidad en los sistemas operativos Windows compatibles (Windows 10, Windows 11 o superior).
+
+Al marcar la casilla "Acepto los términos del acuerdo de licencia" y pulsar "Siguiente", usted acepta todos los términos y condiciones de este contrato.
