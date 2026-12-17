@@ -475,6 +475,33 @@ interface ClientFinancingFolder {
   lastActivityDate: string;
 }
 
+interface FinancingReceiptContractItem {
+  financingId: number | string;
+  amountApplied: number;
+  previousRemaining: number;
+  newRemaining: number;
+  statusAfter: 'activo' | 'completado' | 'atrasado';
+}
+
+interface FinancingReceiptData {
+  receiptId: string;
+  date: string;
+  customerId: number | string | null;
+  customerName: string;
+  customerPhone: string;
+  customerRnc?: string;
+  cashier: string;
+  paymentMethod: string;
+  note: string;
+  isFullPayoff: boolean;
+  isGrouped: boolean;
+  amountPaid: number;
+  previousSelectedDebt: number;
+  remainingSelectedDebt: number;
+  totalClientRemainingAfter: number;
+  contracts: FinancingReceiptContractItem[];
+}
+
 interface CashOut {
   id: number;
   amount: number;
@@ -2623,6 +2650,7 @@ export default function App() {
   const [groupedAbonoNote, setGroupedAbonoNote] = useState<string>('');
   const [singleAbonoAmount, setSingleAbonoAmount] = useState<string>('');
   const [singleAbonoNote, setSingleAbonoNote] = useState<string>('');
+  const [lastFinancingReceipt, setLastFinancingReceipt] = useState<FinancingReceiptData | null>(null);
   const [showCommonProductDialog, setShowCommonProductDialog] = useState(false);
   const [showQuickChargeDialog, setShowQuickChargeDialog] = useState(false);
   const [quickChargeForm, setQuickChargeForm] = useState({
@@ -4031,6 +4059,7 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const baseTime = Date.now();
     const updatedMap = new Map<string, Financing>();
+    const receiptContracts: FinancingReceiptContractItem[] = [];
 
     targets.forEach((f, idx) => {
       if (remainingToDistribute <= 0.009) return;
@@ -4056,12 +4085,21 @@ export default function App() {
         method: abonoMethod
       };
 
+      const nextStatus: 'activo' | 'completado' | 'atrasado' = isSettled ? 'completado' : f.status;
       const updatedFinancing: Financing = {
         ...f,
         remainingAmount: isSettled ? 0 : nextRem,
-        status: isSettled ? 'completado' : f.status,
+        status: nextStatus,
         payments: [...(f.payments || []), newPayment]
       };
+
+      receiptContracts.push({
+        financingId: f.id,
+        amountApplied: applied,
+        previousRemaining: currentRem,
+        newRemaining: isSettled ? 0 : nextRem,
+        statusAfter: nextStatus
+      });
 
       updatedMap.set(String(f.id), updatedFinancing);
       remainingToDistribute = roundMoney(remainingToDistribute - applied);
@@ -4069,17 +4107,45 @@ export default function App() {
 
     if (updatedMap.size === 0) return;
 
-    setFinancingsList(prev => prev.map(item => updatedMap.get(String(item.id)) || item));
+    const nextFinancingsList = financingsList.map(item => updatedMap.get(String(item.id)) || item);
+    setFinancingsList(nextFinancingsList);
     updatedMap.forEach(uf => cloudSync.saveFinancing(uf));
 
     setSelectedDebtIds(prev => prev.filter(id => {
       const uf = updatedMap.get(String(id));
       return !uf || uf.remainingAmount > 0.009;
     }));
+    const noteSnapshot = groupedAbonoNote.trim();
     setGroupedAbonoAmount('');
     setGroupedAbonoNote('');
 
-    const appliedTotal = Math.min(parsedAmount, totalGroupedRemaining);
+    const appliedTotal = roundMoney(Math.min(parsedAmount, totalGroupedRemaining));
+    const remainingSelectedAfter = roundMoney(Math.max(0, totalGroupedRemaining - appliedTotal));
+    const totalClientRemainingAfter = roundMoney(
+      nextFinancingsList
+        .filter(item => getFinancingFolderKey(item) === folder.folderKey)
+        .reduce((sum, item) => sum + Math.max(0, Number(item.remainingAmount) || 0), 0)
+    );
+
+    setLastFinancingReceipt({
+      receiptId: `ABN-${baseTime.toString().slice(-6)}`,
+      date: nowIso,
+      customerId: folder.customerId,
+      customerName: folder.customerName,
+      customerPhone: folder.customer?.phone || '',
+      customerRnc: folder.customer?.rnc || '',
+      cashier: currentUser?.name || currentUser?.username || 'Cajero',
+      paymentMethod: abonoMethod,
+      note: noteSnapshot || (receiptContracts.length > 1 ? `Abono agrupado (${receiptContracts.length} contratos)` : 'Abono a financiamiento'),
+      isFullPayoff: remainingSelectedAfter <= 0.009,
+      isGrouped: targets.length > 1,
+      amountPaid: appliedTotal,
+      previousSelectedDebt: totalGroupedRemaining,
+      remainingSelectedDebt: remainingSelectedAfter,
+      totalClientRemainingAfter,
+      contracts: receiptContracts
+    });
+
     showMessage(`Abono de $${appliedTotal.toFixed(2)} aplicado a ${updatedMap.size} financiamiento(s)`, 'success');
   };
 
@@ -4101,6 +4167,7 @@ export default function App() {
         const nowIso = new Date().toISOString();
         const baseTime = Date.now();
         const updatedMap = new Map<string, Financing>();
+        const receiptContracts: FinancingReceiptContractItem[] = [];
 
         targets.forEach((f, idx) => {
           const payoff = roundMoney(Math.max(0, f.remainingAmount));
@@ -4125,17 +4192,447 @@ export default function App() {
             status: 'completado',
             payments: [...(f.payments || []), newPayment]
           });
+
+          receiptContracts.push({
+            financingId: f.id,
+            amountApplied: payoff,
+            previousRemaining: payoff,
+            newRemaining: 0,
+            statusAfter: 'completado'
+          });
         });
 
-        setFinancingsList(prev => prev.map(item => updatedMap.get(String(item.id)) || item));
+        const nextFinancingsList = financingsList.map(item => updatedMap.get(String(item.id)) || item);
+        setFinancingsList(nextFinancingsList);
         updatedMap.forEach(uf => cloudSync.saveFinancing(uf));
 
         setSelectedDebtIds(prev => prev.filter(id => !updatedMap.has(String(id))));
+        const noteSnapshot = groupedAbonoNote.trim();
         setGroupedAbonoAmount('');
         setGroupedAbonoNote('');
+
+        const totalClientRemainingAfter = roundMoney(
+          nextFinancingsList
+            .filter(item => getFinancingFolderKey(item) === folder.folderKey)
+            .reduce((sum, item) => sum + Math.max(0, Number(item.remainingAmount) || 0), 0)
+        );
+
+        setLastFinancingReceipt({
+          receiptId: `ABN-${baseTime.toString().slice(-6)}`,
+          date: nowIso,
+          customerId: folder.customerId,
+          customerName: folder.customerName,
+          customerPhone: folder.customer?.phone || '',
+          customerRnc: folder.customer?.rnc || '',
+          cashier: currentUser?.name || currentUser?.username || 'Cajero',
+          paymentMethod: abonoMethod,
+          note: noteSnapshot || (targets.length > 1 ? `Saldo total de deudas agrupadas (${targets.length})` : 'Saldo total de financiamiento'),
+          isFullPayoff: true,
+          isGrouped: targets.length > 1,
+          amountPaid: totalToSettle,
+          previousSelectedDebt: totalToSettle,
+          remainingSelectedDebt: 0,
+          totalClientRemainingAfter,
+          contracts: receiptContracts
+        });
+
         showMessage(`¡Deudas de ${folder.customerName} saldadas por completo ($${totalToSettle.toFixed(2)})!`, 'success');
       }
     });
+  };
+
+  const buildReceiptFromHistoryPayment = (f: Financing, payment: FinancingPayment): FinancingReceiptData => {
+    const folderKey = getFinancingFolderKey(f);
+    const customer = customersList.find(c =>
+      (f.customerId !== undefined && f.customerId !== null && String(c.id) === String(f.customerId)) ||
+      c.name.trim().toLowerCase() === (f.customerName || '').trim().toLowerCase()
+    );
+
+    const paymentsChrono = [...(f.payments || [])].sort(
+      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+    );
+    let paidBefore = 0;
+    for (const p of paymentsChrono) {
+      if (String(p.id) === String(payment.id) && p.date === payment.date) break;
+      paidBefore = roundMoney(paidBefore + (Number(p.amount) || 0));
+    }
+
+    const previousRemaining = roundMoney(Math.max(0, (Number(f.totalAmount) || 0) - paidBefore));
+    const applied = roundMoney(Number(payment.amount) || 0);
+    const newRemaining = roundMoney(Math.max(0, previousRemaining - applied));
+    const totalClientRemainingAfter = roundMoney(
+      financingsList
+        .filter(item => getFinancingFolderKey(item) === folderKey)
+        .reduce((sum, item) => sum + Math.max(0, Number(item.remainingAmount) || 0), 0)
+    );
+
+    return {
+      receiptId: `ABN-${String(payment.id || Date.now()).slice(-6)}`,
+      date: payment.date,
+      customerId: customer?.id ?? f.customerId ?? null,
+      customerName: customer?.name || f.customerName || 'Cliente',
+      customerPhone: customer?.phone || '',
+      customerRnc: customer?.rnc || '',
+      cashier: currentUser?.name || currentUser?.username || 'Cajero',
+      paymentMethod: payment.method || 'efectivo',
+      note: payment.note || 'Abono de cuota',
+      isFullPayoff: newRemaining <= 0.009,
+      isGrouped: false,
+      amountPaid: applied,
+      previousSelectedDebt: previousRemaining,
+      remainingSelectedDebt: newRemaining,
+      totalClientRemainingAfter,
+      contracts: [
+        {
+          financingId: f.id,
+          amountApplied: applied,
+          previousRemaining,
+          newRemaining,
+          statusAfter: newRemaining <= 0.009 ? 'completado' : f.status
+        }
+      ]
+    };
+  };
+
+  const handlePrintFinancingReceipt = (receipt: FinancingReceiptData) => {
+    if (!receipt) return;
+    const m = getPrintLayoutMetrics();
+    const titleLabel = receipt.isFullPayoff ? 'RECIBO DE SALDO TOTAL' : 'RECIBO DE ABONO';
+    const hasExtraFolderDebt = receipt.totalClientRemainingAfter > receipt.remainingSelectedDebt + 0.009;
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${titleLabel} #${escapeHtml(receipt.receiptId)}</title>
+          <style>
+            *, *::before, *::after { box-sizing: border-box; }
+            html, body { margin: 0 auto; padding: 0; background: #fff; color: #000; }
+            body {
+              font-family: ${m.fontFamily};
+              font-weight: ${m.fontWeight};
+              width: 100%;
+              max-width: ${m.maxWidth};
+              padding: ${m.padding};
+              font-size: ${m.fontSize};
+              line-height: 1.35;
+              overflow-wrap: anywhere;
+            }
+            .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+            .logo { max-width: ${m.isOffice ? '55mm' : (m.is58 ? '32mm' : '40mm')}; max-height: ${m.isOffice ? '28mm' : '22mm'}; object-fit: contain; margin-bottom: 5px; }
+            .store-name { font-size: ${m.storeNameSize}; font-weight: bold; text-transform: uppercase; }
+            .store-info { font-size: ${m.subFontSize}; color: #222; }
+            .doc-title { font-size: ${m.isOffice ? '18px' : '14px'}; font-weight: 900; text-transform: uppercase; margin: 6px 0 2px; letter-spacing: 0.4px; }
+            .meta { border-bottom: 1px dashed #666; padding-bottom: 8px; margin-bottom: 8px; }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 3px 0; }
+            .row span:last-child { flex-shrink: 0; white-space: nowrap; text-align: right; font-weight: bold; }
+            .table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: ${m.subFontSize}; }
+            .table th { text-align: left; border-bottom: 1.5px solid #000; padding: 4px 2px; text-transform: uppercase; }
+            .table td { padding: 4px 2px; border-bottom: 1px solid #ddd; }
+            .summary-box { border: 2px solid #000; padding: 8px; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }
+            .big-row { display: flex; justify-content: space-between; align-items: baseline; font-weight: 900; font-size: ${m.totalsSize}; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #000; }
+            .footer { border-top: 1px dashed #000; padding-top: 10px; margin-top: 14px; text-align: center; font-size: ${m.subFontSize}; }
+            .signature { border-top: 1px solid #000; width: ${m.isOffice ? '65mm' : '44mm'}; margin: 26px auto 4px; padding-top: 4px; text-align: center; font-size: ${m.subFontSize}; }
+            @media print {
+              ${m.pageRule}
+              body { margin: 0 auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
+            <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'Y.G FACTURACIÓN')}</div>
+            <div class="store-info">
+              ${ticketConfig?.address ? `${escapeHtml(ticketConfig.address)}<br>` : ''}
+              ${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)} ` : ''}
+              ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}
+            </div>
+            <div class="doc-title">${titleLabel}</div>
+          </div>
+
+          <div class="meta">
+            <div class="row"><span>RECIBO Nº:</span><span>#${escapeHtml(receipt.receiptId)}</span></div>
+            <div class="row"><span>FECHA:</span><span>${formatPrintDateTime(receipt.date)}</span></div>
+            <div class="row"><span>CLIENTE:</span><span>${escapeHtml(receipt.customerName)}</span></div>
+            ${receipt.customerPhone ? `<div class="row"><span>TELÉFONO:</span><span>${escapeHtml(receipt.customerPhone)}</span></div>` : ''}
+            <div class="row"><span>MÉTODO PAGO:</span><span style="text-transform: uppercase;">${escapeHtml(receipt.paymentMethod)}</span></div>
+            <div class="row"><span>CAJERO:</span><span>${escapeHtml(receipt.cashier)}</span></div>
+            ${receipt.note ? `<div style="margin-top: 5px;"><strong>CONCEPTO:</strong> ${escapeHtml(receipt.note)}</div>` : ''}
+          </div>
+
+          <table class="table">
+            <thead>
+              <tr>
+                <th>CONTRATO</th>
+                <th style="text-align: right;">ABONO</th>
+                <th style="text-align: right;">RESTANTE</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${receipt.contracts.map(c => `
+                <tr>
+                  <td>#${escapeHtml(String(c.financingId).slice(-6))}</td>
+                  <td style="text-align: right;">$${c.amountApplied.toFixed(2)}</td>
+                  <td style="text-align: right;">$${c.newRemaining.toFixed(2)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+
+          <div class="summary-box">
+            <div class="row">
+              <span>SALDO ANTERIOR:</span>
+              <span>$${receipt.previousSelectedDebt.toFixed(2)}</span>
+            </div>
+            <div class="row">
+              <span>MONTO ABONADO:</span>
+              <span>$${receipt.amountPaid.toFixed(2)}</span>
+            </div>
+            <div class="big-row">
+              <span>QUEDA DEBIENDO:</span>
+              <span>$${receipt.remainingSelectedDebt.toFixed(2)}${receipt.remainingSelectedDebt <= 0.009 ? ' (SALDADO)' : ''}</span>
+            </div>
+            ${hasExtraFolderDebt ? `
+            <div class="row" style="margin-top: 6px; padding-top: 4px; border-top: 1px dotted #666;">
+              <span>SALDO TOTAL EN CARPETA:</span>
+              <span>$${receipt.totalClientRemainingAfter.toFixed(2)}</span>
+            </div>` : ''}
+          </div>
+
+          <div class="signature">Firma / Recibido Conforme</div>
+
+          <div class="footer">
+            <strong>${escapeHtml(ticketConfig?.message || '¡Gracias por su pago!')}</strong><br>
+            SISTEMA Y.G FACTURACIÓN
+          </div>
+        </body>
+      </html>
+    `;
+
+    printHTML(html);
+  };
+
+  const handleDownloadFinancingReceiptPDF = (receipt: FinancingReceiptData) => {
+    try {
+      const doc = new jsPDF({
+        unit: 'mm',
+        format: 'a4',
+        orientation: 'portrait'
+      });
+
+      const storeName = ticketConfig?.storeName || 'Y.G Facturación';
+      const address = ticketConfig?.address || '';
+      const phone = ticketConfig?.phone || '';
+      const rnc = ticketConfig?.rnc || '';
+      const message = ticketConfig?.message || '¡Gracias por su pago!';
+
+      const primaryColor = [217, 119, 6]; // Amber 600
+      const darkText = [31, 41, 55];
+      const hasLogo = ticketConfig?.showLogo && ticketConfig?.logo;
+
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.rect(0, 0, 210, 6, 'F');
+
+      let detailsY = 16;
+      if (hasLogo) {
+        try {
+          const imgData = ticketConfig.logo;
+          const format = imgData.includes('data:image/png') ? 'PNG' : 'JPEG';
+          doc.addImage(imgData, format, 15, 10, 90, 22);
+          detailsY = 36;
+        } catch {
+          detailsY = 16;
+        }
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text(storeName.toUpperCase(), 15, detailsY);
+      detailsY += 5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 100, 100);
+      if (address) {
+        doc.text(address, 15, detailsY);
+        detailsY += 4;
+      }
+      if (phone || rnc) {
+        doc.text(`Tel: ${phone || 'N/A'}${rnc ? ` | RNC: ${rnc}` : ''}`, 15, detailsY);
+        detailsY += 4;
+      }
+
+      // Box derecho info recibo
+      doc.setFillColor(255, 251, 235);
+      doc.roundedRect(126, 10, 69, 28, 3, 3, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text(receipt.isFullPayoff ? 'RECIBO DE SALDO' : 'RECIBO DE ABONO', 131, 18);
+
+      doc.setFontSize(8.5);
+      doc.setTextColor(60, 60, 60);
+      doc.text(`Recibo Nº: #${receipt.receiptId}`, 131, 24);
+      doc.text(`Fecha: ${new Date(receipt.date).toLocaleDateString()}`, 131, 29);
+      doc.text(`Hora: ${new Date(receipt.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 131, 34);
+
+      let y = Math.max(48, detailsY + 4);
+
+      // Bloque datos cliente
+      doc.setFillColor(243, 244, 246);
+      doc.roundedRect(15, y, 180, 22, 2, 2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(darkText[0], darkText[1], darkText[2]);
+
+      doc.text('CLIENTE:', 20, y + 7);
+      doc.setFont('helvetica', 'normal');
+      doc.text(receipt.customerName, 45, y + 7);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('TELÉFONO:', 20, y + 13);
+      doc.setFont('helvetica', 'normal');
+      doc.text(receipt.customerPhone || 'No registrado', 45, y + 13);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('MÉTODO PAGO:', 120, y + 7);
+      doc.setFont('helvetica', 'normal');
+      doc.text(receipt.paymentMethod.toUpperCase(), 153, y + 7);
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('CAJERO:', 120, y + 13);
+      doc.setFont('helvetica', 'normal');
+      doc.text(receipt.cashier, 153, y + 13);
+
+      if (receipt.note) {
+        doc.setFont('helvetica', 'bold');
+        doc.text('CONCEPTO:', 20, y + 19);
+        doc.setFont('helvetica', 'normal');
+        doc.text(receipt.note.slice(0, 75), 45, y + 19);
+      }
+
+      y += 28;
+
+      // Tabla de contratos abonados
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.rect(15, y, 180, 7.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('CONTRATO', 20, y + 5.2);
+      doc.text('SALDO ANTERIOR', 85, y + 5.2, { align: 'right' });
+      doc.text('MONTO ABONADO', 135, y + 5.2, { align: 'right' });
+      doc.text('QUEDA DEBIENDO', 190, y + 5.2, { align: 'right' });
+      y += 7.5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(darkText[0], darkText[1], darkText[2]);
+
+      receipt.contracts.forEach((c, idx) => {
+        if (idx % 2 === 1) {
+          doc.setFillColor(250, 250, 250);
+          doc.rect(15, y, 180, 7, 'F');
+        }
+        doc.text(`Contrato #${String(c.financingId).slice(-6)}`, 20, y + 4.8);
+        doc.text(`$${c.previousRemaining.toFixed(2)}`, 85, y + 4.8, { align: 'right' });
+        doc.text(`$${c.amountApplied.toFixed(2)}`, 135, y + 4.8, { align: 'right' });
+        doc.text(`$${c.newRemaining.toFixed(2)}`, 190, y + 4.8, { align: 'right' });
+        y += 7;
+      });
+
+      y += 8;
+
+      // Resumen destacado
+      const hasExtraFolderDebt = receipt.totalClientRemainingAfter > receipt.remainingSelectedDebt + 0.009;
+      const boxHeight = hasExtraFolderDebt ? 36 : 29;
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.roundedRect(105, y, 90, boxHeight, 3, 3, 'FD');
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(75, 85, 99);
+      doc.text('Saldo Anterior:', 110, y + 7);
+      doc.text(`$${receipt.previousSelectedDebt.toFixed(2)}`, 190, y + 7, { align: 'right' });
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(22, 163, 74);
+      doc.text('Monto Abonado Hoy:', 110, y + 14);
+      doc.text(`$${receipt.amountPaid.toFixed(2)}`, 190, y + 14, { align: 'right' });
+
+      doc.setFontSize(11);
+      doc.setTextColor(receipt.remainingSelectedDebt <= 0.009 ? 22 : 220, receipt.remainingSelectedDebt <= 0.009 ? 163 : 38, receipt.remainingSelectedDebt <= 0.009 ? 74 : 38);
+      doc.text('QUEDA DEBIENDO:', 110, y + 23);
+      doc.text(
+        `$${receipt.remainingSelectedDebt.toFixed(2)}${receipt.remainingSelectedDebt <= 0.009 ? ' (SALDADO)' : ''}`,
+        190,
+        y + 23,
+        { align: 'right' }
+      );
+
+      if (hasExtraFolderDebt) {
+        doc.setFontSize(8.5);
+        doc.setTextColor(180, 83, 9);
+        doc.text('Saldo Total Carpeta Cliente:', 110, y + 31);
+        doc.text(`$${receipt.totalClientRemainingAfter.toFixed(2)}`, 190, y + 31, { align: 'right' });
+      }
+
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.setTextColor(120, 120, 120);
+      doc.text(message, 105, 278, { align: 'center' });
+      doc.text('Y.G Facturación - Comprobante Oficial de Abono a Financiamiento', 105, 284, { align: 'center' });
+
+      doc.save(`Recibo_Abono_${receipt.receiptId}.pdf`);
+      showMessage('Recibo PDF descargado con éxito', 'success');
+    } catch (err) {
+      console.error('Error generando PDF de abono:', err);
+      showMessage('Error al generar el recibo en PDF', 'error');
+    }
+  };
+
+  const handleSendFinancingReceiptWhatsApp = (receipt: FinancingReceiptData) => {
+    const rawDigits = (receipt.customerPhone || '').replace(/\D/g, '');
+    let finalPhone = rawDigits;
+    if (finalPhone.length === 10) {
+      finalPhone = '1' + finalPhone;
+    }
+
+    const storeHeader = `*${(ticketConfig?.storeName || 'Y.G FACTURACIÓN').toUpperCase()}*\n`;
+    const titleLine = receipt.isFullPayoff ? `✅ *RECIBO DE SALDO TOTAL* #${receipt.receiptId}\n` : `🧾 *RECIBO DE ABONO* #${receipt.receiptId}\n`;
+    const metaLines =
+      `📅 *Fecha:* ${new Date(receipt.date).toLocaleString()}\n` +
+      `👤 *Cliente:* ${receipt.customerName}\n` +
+      `💳 *Método:* ${receipt.paymentMethod.toUpperCase()}\n` +
+      (receipt.note ? `📝 *Concepto:* ${receipt.note}\n` : '') +
+      `--------------------------------\n`;
+
+    let contractsLines = '';
+    receipt.contracts.forEach(c => {
+      contractsLines += `🔹 *Contrato #${String(c.financingId).slice(-6)}:* Abonó $${c.amountApplied.toFixed(2)} | Restante: *$${c.newRemaining.toFixed(2)}*\n`;
+    });
+
+    const hasExtraFolderDebt = receipt.totalClientRemainingAfter > receipt.remainingSelectedDebt + 0.009;
+    const summaryLines =
+      `--------------------------------\n` +
+      `💵 *Saldo Anterior:* $${receipt.previousSelectedDebt.toFixed(2)}\n` +
+      `✅ *MONTO ABONADO:* *$${receipt.amountPaid.toFixed(2)}*\n` +
+      `📌 *QUEDA DEBIENDO:* *$${receipt.remainingSelectedDebt.toFixed(2)}*${receipt.remainingSelectedDebt <= 0.009 ? ' (SALDADO ✅)' : ''}\n` +
+      (hasExtraFolderDebt ? `📂 *Total Pendiente en Carpeta:* *$${receipt.totalClientRemainingAfter.toFixed(2)}*\n` : '') +
+      `\n${ticketConfig?.message || '¡Gracias por su pago!'}`;
+
+    const encodedText = encodeURIComponent(storeHeader + titleLine + metaLines + contractsLines + summaryLines);
+    const whatsappUrl = finalPhone
+      ? `https://wa.me/${finalPhone}?text=${encodedText}`
+      : `https://wa.me/?text=${encodedText}`;
+
+    if (!finalPhone) {
+      showMessage('Cliente sin teléfono guardado; elige el contacto en WhatsApp', 'info');
+    }
+    window.open(whatsappUrl, '_blank');
   };
 
   const handleSaveCashOut = () => {
@@ -11179,17 +11676,43 @@ export default function App() {
                                   </h4>
                                   <div className="space-y-3">
                                     {(f.payments || []).map((p, idx) => (
-                                      <div key={p.id || idx} className="bg-white p-4 rounded-2xl border-2 border-gray-100 flex justify-between items-center">
-                                        <div className="flex items-center gap-4">
-                                           <div className="bg-green-100 p-2 rounded-xl text-green-600"><Check size={16} /></div>
-                                           <div>
-                                             <div className="text-sm font-black text-gray-800">{p.note}</div>
+                                      <div key={p.id || idx} className="bg-white p-4 rounded-2xl border-2 border-gray-100 flex flex-wrap justify-between items-center gap-3">
+                                        <div className="flex items-center gap-4 min-w-0">
+                                           <div className="bg-green-100 p-2 rounded-xl text-green-600 shrink-0"><Check size={16} /></div>
+                                           <div className="min-w-0">
+                                             <div className="text-sm font-black text-gray-800 truncate">{p.note}</div>
                                              <div className="text-[10px] font-bold text-gray-400">
                                                {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
                                              </div>
                                            </div>
                                         </div>
-                                        <div className="text-lg font-black text-green-600">+ ${p.amount.toFixed(2)}</div>
+                                        <div className="flex items-center gap-2 ml-auto">
+                                          <div className="text-lg font-black text-green-600 mr-2">+ ${p.amount.toFixed(2)}</div>
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePrintFinancingReceipt(buildReceiptFromHistoryPayment(f, p))}
+                                            className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 transition-colors cursor-pointer"
+                                            title="Imprimir Recibo"
+                                          >
+                                            <Printer size={15} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadFinancingReceiptPDF(buildReceiptFromHistoryPayment(f, p))}
+                                            className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer"
+                                            title="Descargar Recibo en PDF"
+                                          >
+                                            <FileText size={15} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSendFinancingReceiptWhatsApp(buildReceiptFromHistoryPayment(f, p))}
+                                            className="p-2 rounded-xl bg-green-50 hover:bg-green-100 text-green-600 transition-colors cursor-pointer"
+                                            title="Enviar Recibo por WhatsApp"
+                                          >
+                                            <MessageCircle size={15} />
+                                          </button>
+                                        </div>
                                       </div>
                                     ))}
                                     {(!f.payments || f.payments.length === 0) && <p className="text-center py-8 text-gray-400 font-bold italic">No hay pagos registrados aún.</p>}
@@ -11276,32 +11799,75 @@ export default function App() {
                                            showMessage('El monto excede el saldo restante', 'error');
                                            return;
                                          }
-                                         const applied = Math.min(amount, roundMoney(f.remainingAmount));
-                                         const nextRem = roundMoney(Math.max(0, f.remainingAmount - applied));
+                                         const prevRem = roundMoney(Math.max(0, f.remainingAmount));
+                                         const applied = roundMoney(Math.min(amount, prevRem));
+                                         const nextRem = roundMoney(Math.max(0, prevRem - applied));
                                          const settledNow = nextRem <= 0.009;
+                                         const nowIso = new Date().toISOString();
+                                         const payId = Date.now();
+                                         const noteText = singleAbonoNote.trim() || (settledNow ? 'Abono final - Cuenta saldada' : 'Abono de cuota');
 
                                          const newPayment: FinancingPayment = {
-                                           id: Date.now(),
+                                           id: payId,
                                            amount: applied,
-                                           date: new Date().toISOString(),
-                                           note: singleAbonoNote.trim() || (settledNow ? 'Abono final - Cuenta saldada' : 'Abono de cuota'),
+                                           date: nowIso,
+                                           note: noteText,
                                            method: abonoMethod
                                          };
 
+                                         const nextStatus: 'activo' | 'completado' | 'atrasado' = settledNow ? 'completado' : f.status;
                                          const updatedFinancing: Financing = {
                                            ...f,
                                            remainingAmount: settledNow ? 0 : nextRem,
-                                           status: settledNow ? 'completado' : f.status,
+                                           status: nextStatus,
                                            payments: [...(f.payments || []), newPayment]
                                          };
 
-                                         setFinancingsList(prev => prev.map(item => item.id === f.id ? updatedFinancing : item));
+                                         const nextFinancingsList = financingsList.map(item => item.id === f.id ? updatedFinancing : item);
+                                         setFinancingsList(nextFinancingsList);
                                          cloudSync.saveFinancing(updatedFinancing);
                                          if (settledNow) {
                                            setSelectedDebtIds(prev => prev.filter(id => String(id) !== String(f.id)));
                                          }
                                          setSingleAbonoAmount('');
                                          setSingleAbonoNote('');
+
+                                         const folderKey = getFinancingFolderKey(f);
+                                         const customer = customersList.find(c =>
+                                           String(c.id) === String(f.customerId) ||
+                                           c.name.trim().toLowerCase() === (f.customerName || '').trim().toLowerCase()
+                                         );
+                                         const totalClientRemainingAfter = roundMoney(
+                                           nextFinancingsList
+                                             .filter(item => getFinancingFolderKey(item) === folderKey)
+                                             .reduce((sum, item) => sum + Math.max(0, Number(item.remainingAmount) || 0), 0)
+                                         );
+
+                                         setLastFinancingReceipt({
+                                           receiptId: `ABN-${payId.toString().slice(-6)}`,
+                                           date: nowIso,
+                                           customerId: customer?.id ?? f.customerId,
+                                           customerName: customer?.name || f.customerName,
+                                           customerPhone: customer?.phone || '',
+                                           customerRnc: customer?.rnc || '',
+                                           cashier: currentUser?.name || currentUser?.username || 'Cajero',
+                                           paymentMethod: abonoMethod,
+                                           note: noteText,
+                                           isFullPayoff: settledNow,
+                                           isGrouped: false,
+                                           amountPaid: applied,
+                                           previousSelectedDebt: prevRem,
+                                           remainingSelectedDebt: settledNow ? 0 : nextRem,
+                                           totalClientRemainingAfter,
+                                           contracts: [{
+                                             financingId: f.id,
+                                             amountApplied: applied,
+                                             previousRemaining: prevRem,
+                                             newRemaining: settledNow ? 0 : nextRem,
+                                             statusAfter: nextStatus
+                                           }]
+                                         });
+
                                          showMessage(settledNow ? '¡Contrato saldado con éxito!' : 'Pago registrado con éxito', 'success');
                                        }}
                                        className="w-full bg-yellow-600 hover:bg-yellow-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(180,83,9,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3 cursor-pointer"
@@ -11315,11 +11881,14 @@ export default function App() {
                                          setConfirmDialog({
                                            text: `¿Confirmas saldar por completo el contrato #${f.id.toString().slice(-6)} de ${f.customerName} por $${payoff.toFixed(2)} (${abonoMethod.toUpperCase()})?`,
                                            onConfirm: () => {
+                                             const nowIso = new Date().toISOString();
+                                             const payId = Date.now();
+                                             const noteText = singleAbonoNote.trim() || 'Saldo total de contrato';
                                              const newPayment: FinancingPayment = {
-                                               id: Date.now(),
+                                               id: payId,
                                                amount: payoff,
-                                               date: new Date().toISOString(),
-                                               note: singleAbonoNote.trim() || 'Saldo total de contrato',
+                                               date: nowIso,
+                                               note: noteText,
                                                method: abonoMethod
                                              };
                                              const updatedFinancing: Financing = {
@@ -11328,11 +11897,49 @@ export default function App() {
                                                status: 'completado',
                                                payments: [...(f.payments || []), newPayment]
                                              };
-                                             setFinancingsList(prev => prev.map(item => item.id === f.id ? updatedFinancing : item));
+                                             const nextFinancingsList = financingsList.map(item => item.id === f.id ? updatedFinancing : item);
+                                             setFinancingsList(nextFinancingsList);
                                              cloudSync.saveFinancing(updatedFinancing);
                                              setSelectedDebtIds(prev => prev.filter(id => String(id) !== String(f.id)));
                                              setSingleAbonoAmount('');
                                              setSingleAbonoNote('');
+
+                                             const folderKey = getFinancingFolderKey(f);
+                                             const customer = customersList.find(c =>
+                                               String(c.id) === String(f.customerId) ||
+                                               c.name.trim().toLowerCase() === (f.customerName || '').trim().toLowerCase()
+                                             );
+                                             const totalClientRemainingAfter = roundMoney(
+                                               nextFinancingsList
+                                                 .filter(item => getFinancingFolderKey(item) === folderKey)
+                                                 .reduce((sum, item) => sum + Math.max(0, Number(item.remainingAmount) || 0), 0)
+                                             );
+
+                                             setLastFinancingReceipt({
+                                               receiptId: `ABN-${payId.toString().slice(-6)}`,
+                                               date: nowIso,
+                                               customerId: customer?.id ?? f.customerId,
+                                               customerName: customer?.name || f.customerName,
+                                               customerPhone: customer?.phone || '',
+                                               customerRnc: customer?.rnc || '',
+                                               cashier: currentUser?.name || currentUser?.username || 'Cajero',
+                                               paymentMethod: abonoMethod,
+                                               note: noteText,
+                                               isFullPayoff: true,
+                                               isGrouped: false,
+                                               amountPaid: payoff,
+                                               previousSelectedDebt: payoff,
+                                               remainingSelectedDebt: 0,
+                                               totalClientRemainingAfter,
+                                               contracts: [{
+                                                 financingId: f.id,
+                                                 amountApplied: payoff,
+                                                 previousRemaining: payoff,
+                                                 newRemaining: 0,
+                                                 statusAfter: 'completado'
+                                               }]
+                                             });
+
                                              showMessage(`¡Contrato saldado por $${payoff.toFixed(2)}!`, 'success');
                                            }
                                          });
@@ -11604,20 +12211,53 @@ export default function App() {
                               </h4>
                               {allClientPayments.length > 0 ? (
                                 <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1 custom-scrollbar">
-                                  {allClientPayments.map((p, idx) => (
-                                    <div key={`${p.financingId}-${p.id || idx}`} className="bg-white p-3.5 rounded-2xl border border-gray-200 flex justify-between items-center gap-3">
-                                      <div className="flex items-center gap-3 min-w-0">
-                                        <div className="bg-green-100 p-2 rounded-xl text-green-600 shrink-0"><Check size={15} /></div>
-                                        <div className="min-w-0">
-                                          <div className="text-xs font-black text-gray-800 truncate">{p.note}</div>
-                                          <div className="text-[10px] font-bold text-gray-400">
-                                            Contrato #{String(p.financingId).slice(-6)} • {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
+                                  {allClientPayments.map((p, idx) => {
+                                    const parentF = folder.financings.find(x => String(x.id) === String(p.financingId));
+                                    return (
+                                      <div key={`${p.financingId}-${p.id || idx}`} className="bg-white p-3.5 rounded-2xl border border-gray-200 flex flex-wrap justify-between items-center gap-3">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                          <div className="bg-green-100 p-2 rounded-xl text-green-600 shrink-0"><Check size={15} /></div>
+                                          <div className="min-w-0">
+                                            <div className="text-xs font-black text-gray-800 truncate">{p.note}</div>
+                                            <div className="text-[10px] font-bold text-gray-400">
+                                              Contrato #{String(p.financingId).slice(-6)} • {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
+                                            </div>
                                           </div>
                                         </div>
+                                        <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                                          <div className="text-sm font-black text-green-600 mr-1.5">+ ${p.amount.toFixed(2)}</div>
+                                          {parentF && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrintFinancingReceipt(buildReceiptFromHistoryPayment(parentF, p))}
+                                                className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-600 transition-colors cursor-pointer"
+                                                title="Imprimir Recibo"
+                                              >
+                                                <Printer size={14} />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDownloadFinancingReceiptPDF(buildReceiptFromHistoryPayment(parentF, p))}
+                                                className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer"
+                                                title="Descargar PDF"
+                                              >
+                                                <FileText size={14} />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSendFinancingReceiptWhatsApp(buildReceiptFromHistoryPayment(parentF, p))}
+                                                className="p-1.5 rounded-lg bg-green-50 hover:bg-green-100 text-green-600 transition-colors cursor-pointer"
+                                                title="Enviar por WhatsApp"
+                                              >
+                                                <MessageCircle size={14} />
+                                              </button>
+                                            </>
+                                          )}
+                                        </div>
                                       </div>
-                                      <div className="text-sm font-black text-green-600 shrink-0">+ ${p.amount.toFixed(2)}</div>
-                                    </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               ) : (
                                 <p className="text-center py-6 text-xs font-bold text-gray-400 italic">No se han registrado abonos para este cliente aún.</p>
@@ -14964,20 +15604,48 @@ export default function App() {
                               initial={{ opacity: 0, x: -20 }}
                               animate={{ opacity: 1, x: 0 }}
                               transition={{ delay: idx * 0.05 }}
-                              className="bg-gray-50 p-5 rounded-3xl border-2 border-gray-100 flex justify-between items-center group hover:border-green-300 transition-all shadow-sm"
+                              className="bg-gray-50 p-5 rounded-3xl border-2 border-gray-100 flex flex-wrap justify-between items-center gap-3 group hover:border-green-300 transition-all shadow-sm"
                             >
-                              <div className="flex items-center gap-5">
-                                <div className="w-12 h-12 bg-green-100 rounded-2xl flex items-center justify-center text-green-600 shadow-inner">
+                              <div className="flex items-center gap-5 min-w-0">
+                                <div className="w-12 h-12 bg-green-100 rounded-2xl flex items-center justify-center text-green-600 shadow-inner shrink-0">
                                   <Check size={20} />
                                 </div>
-                                <div className="text-left">
+                                <div className="text-left min-w-0">
                                   <div className="text-sm font-black text-gray-800 uppercase tracking-tight line-clamp-1">{p.note}</div>
-                                  <div className="text-[10px] font-bold text-gray-400 mt-0.5">{new Date(p.date).toLocaleString()}</div>
+                                  <div className="text-[10px] font-bold text-gray-400 mt-0.5">
+                                    {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
+                                  </div>
                                 </div>
                               </div>
-                              <div className="text-right">
-                                <div className="text-xl font-black text-green-600">+ ${p.amount.toFixed(2)}</div>
-                                <div className="text-[9px] font-black uppercase text-gray-300 tracking-widest">{t.confirmedPayment}</div>
+                              <div className="flex items-center gap-2 ml-auto">
+                                <div className="text-right mr-2">
+                                  <div className="text-xl font-black text-green-600">+ ${p.amount.toFixed(2)}</div>
+                                  <div className="text-[9px] font-black uppercase text-gray-300 tracking-widest">{t.confirmedPayment}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintFinancingReceipt(buildReceiptFromHistoryPayment(f, p))}
+                                  className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 transition-colors cursor-pointer"
+                                  title="Imprimir Recibo"
+                                >
+                                  <Printer size={16} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadFinancingReceiptPDF(buildReceiptFromHistoryPayment(f, p))}
+                                  className="p-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer"
+                                  title="Descargar PDF"
+                                >
+                                  <FileText size={16} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendFinancingReceiptWhatsApp(buildReceiptFromHistoryPayment(f, p))}
+                                  className="p-2.5 rounded-xl bg-green-50 hover:bg-green-100 text-green-600 transition-colors cursor-pointer"
+                                  title="Enviar por WhatsApp"
+                                >
+                                  <MessageCircle size={16} />
+                                </button>
                               </div>
                             </motion.div>
                           ))}
@@ -14994,6 +15662,147 @@ export default function App() {
                   className="bg-yellow-500 text-white px-12 py-4 rounded-2xl font-black uppercase tracking-widest shadow-[0_5px_0_0_rgba(202,138,4,1)] active:translate-y-1 active:shadow-none transition-all flex items-center gap-2"
                 >
                   {t.closeHistory}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal de Comprobante / Recibo de Abono de Financiamiento */}
+      <AnimatePresence>
+        {lastFinancingReceipt && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/75 backdrop-blur-md z-[140] flex items-center justify-center p-4"
+            onClick={() => setLastFinancingReceipt(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.92, y: 20 }}
+              className="bg-white w-full max-w-xl rounded-[2.5rem] shadow-2xl border-4 border-amber-400 overflow-hidden flex flex-col max-h-[92vh]"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-amber-500 to-orange-500 p-6 text-white relative">
+                <button
+                  type="button"
+                  onClick={() => setLastFinancingReceipt(null)}
+                  className="absolute right-5 top-5 bg-white/20 hover:bg-white/30 p-2 rounded-xl transition-colors cursor-pointer"
+                  title="Cerrar"
+                >
+                  <X size={20} />
+                </button>
+                <div className="flex items-center gap-4">
+                  <div className="w-14 h-14 bg-white/20 rounded-2xl flex items-center justify-center backdrop-blur-sm border border-white/30 shrink-0">
+                    <CheckCircle2 size={30} />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-widest opacity-85 block">
+                      Recibo #{lastFinancingReceipt.receiptId} • {new Date(lastFinancingReceipt.date).toLocaleString()}
+                    </span>
+                    <h3 className="text-2xl font-black uppercase italic tracking-tight">
+                      {lastFinancingReceipt.isFullPayoff ? '¡Deuda Saldada!' : '¡Abono Registrado!'}
+                    </h3>
+                    <p className="text-xs font-bold opacity-90">{lastFinancingReceipt.customerName}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-6 overflow-y-auto custom-scrollbar space-y-5">
+                {/* Resumen Principal: Saldo Anterior, Abonado y Queda Debiendo */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="bg-gray-50 border-2 border-gray-200 rounded-2xl p-4 text-center">
+                    <span className="text-[10px] font-black uppercase text-gray-400 block">Saldo Anterior</span>
+                    <span className="text-xl font-black text-gray-700">${lastFinancingReceipt.previousSelectedDebt.toFixed(2)}</span>
+                  </div>
+                  <div className="bg-green-50 border-2 border-green-300 rounded-2xl p-4 text-center">
+                    <span className="text-[10px] font-black uppercase text-green-600 block">Abonado Hoy</span>
+                    <span className="text-2xl font-black text-green-700">${lastFinancingReceipt.amountPaid.toFixed(2)}</span>
+                  </div>
+                  <div className={`rounded-2xl p-4 text-center border-2 ${
+                    lastFinancingReceipt.remainingSelectedDebt <= 0.009
+                      ? 'bg-green-50 border-green-400'
+                      : 'bg-red-50 border-red-300'
+                  }`}>
+                    <span className={`text-[10px] font-black uppercase block ${
+                      lastFinancingReceipt.remainingSelectedDebt <= 0.009 ? 'text-green-600' : 'text-red-500'
+                    }`}>
+                      Queda Debiendo
+                    </span>
+                    <span className={`text-2xl font-black ${
+                      lastFinancingReceipt.remainingSelectedDebt <= 0.009 ? 'text-green-700' : 'text-red-600'
+                    }`}>
+                      ${lastFinancingReceipt.remainingSelectedDebt.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                {lastFinancingReceipt.totalClientRemainingAfter > lastFinancingReceipt.remainingSelectedDebt + 0.009 && (
+                  <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 flex items-center justify-between text-xs">
+                    <span className="font-black uppercase text-amber-800">Saldo Total Pendiente en Carpeta del Cliente:</span>
+                    <span className="text-base font-black text-red-600">${lastFinancingReceipt.totalClientRemainingAfter.toFixed(2)}</span>
+                  </div>
+                )}
+
+                <div className="bg-gray-50 rounded-2xl border border-gray-200 p-4 space-y-2">
+                  <div className="flex flex-wrap justify-between gap-2 text-xs font-bold text-gray-500 border-b border-gray-200 pb-2">
+                    <span>Método: <strong className="text-gray-800 uppercase">{lastFinancingReceipt.paymentMethod}</strong></span>
+                    <span>Cajero: <strong className="text-gray-800">{lastFinancingReceipt.cashier}</strong></span>
+                  </div>
+                  {lastFinancingReceipt.note && (
+                    <div className="text-xs font-bold text-gray-600">
+                      Concepto: <span className="text-gray-800">{lastFinancingReceipt.note}</span>
+                    </div>
+                  )}
+                  <div className="space-y-1.5 pt-1">
+                    {lastFinancingReceipt.contracts.map(c => (
+                      <div key={String(c.financingId)} className="bg-white rounded-xl px-3 py-2 border border-gray-200 flex justify-between items-center text-xs">
+                        <span className="font-black text-gray-700">Contrato #{String(c.financingId).slice(-6)}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="font-bold text-green-600">Abonó: ${c.amountApplied.toFixed(2)}</span>
+                          <span className="font-black text-red-600">Resta: ${c.newRemaining.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Opciones del Recibo: Imprimir, Descargar PDF, Enviar WhatsApp */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handlePrintFinancingReceipt(lastFinancingReceipt)}
+                    className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3.5 px-4 rounded-2xl font-black text-xs uppercase tracking-wider shadow-[0_4px_0_0_rgba(29,78,216,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Printer size={18} /> Imprimir Recibo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadFinancingReceiptPDF(lastFinancingReceipt)}
+                    className="w-full bg-red-600 hover:bg-red-700 text-white py-3.5 px-4 rounded-2xl font-black text-xs uppercase tracking-wider shadow-[0_4px_0_0_rgba(185,28,28,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <FileText size={18} /> Descargar PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSendFinancingReceiptWhatsApp(lastFinancingReceipt)}
+                    className="w-full bg-green-600 hover:bg-green-700 text-white py-3.5 px-4 rounded-2xl font-black text-xs uppercase tracking-wider shadow-[0_4px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <MessageCircle size={18} /> Enviar WhatsApp
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 bg-gray-50 border-t border-gray-200 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setLastFinancingReceipt(null)}
+                  className="bg-gray-800 hover:bg-gray-900 text-white px-10 py-3 rounded-2xl font-black text-xs uppercase tracking-widest transition-all cursor-pointer"
+                >
+                  Listo / Cerrar
                 </button>
               </div>
             </motion.div>
