@@ -83,7 +83,12 @@ import {
   Languages,
   Laptop,
   HardDrive,
-  Copy
+  Copy,
+  Folder,
+  FolderOpen,
+  Layers,
+  CheckSquare,
+  Square
 } from 'lucide-react';
 import { Language, LANGUAGES, getTranslation } from './i18n';
 
@@ -453,6 +458,23 @@ interface Financing {
   items: CartItem[];
 }
 
+interface ClientFinancingFolder {
+  folderKey: string;
+  customerId: number | string | null;
+  customerName: string;
+  customer?: Customer;
+  financings: Financing[];
+  pendingFinancings: Financing[];
+  totalFinanced: number;
+  totalRemaining: number;
+  totalPaid: number;
+  activeCount: number;
+  overdueCount: number;
+  completedCount: number;
+  folderStatus: 'atrasado' | 'activo' | 'completado';
+  lastActivityDate: string;
+}
+
 interface CashOut {
   id: number;
   amount: number;
@@ -816,6 +838,19 @@ export default function App() {
           console.error("Error loading sales from local storage", e);
           setSalesHistory([]);
         }
+
+        try {
+          const savedFinancings = localStorage.getItem('yg_financings');
+          if (savedFinancings) {
+            const parsed = JSON.parse(savedFinancings);
+            setFinancingsList(Array.isArray(parsed) ? parsed : []);
+          } else {
+            setFinancingsList([]);
+          }
+        } catch (e) {
+          console.error("Error loading financings from local storage", e);
+          setFinancingsList([]);
+        }
       }
     });
     return () => unsubscribe();
@@ -890,6 +925,11 @@ export default function App() {
       if (data.length > 0) setCashOutsList(data as any);
     }, (err) => handleFirestoreError(err, 'list', `businesses/${busId}/cashouts`));
 
+    const unsubFinancings = onSnapshot(collection(db, `businesses/${busId}/financings`), (snap) => {
+      const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      if (data.length > 0) setFinancingsList(data as any);
+    }, (err) => handleFirestoreError(err, 'list', `businesses/${busId}/financings`));
+
     setIsSyncing(false);
 
     return () => {
@@ -899,6 +939,7 @@ export default function App() {
       unsubCustomers();
       unsubUsers();
       unsubCashOuts();
+      unsubFinancings();
     };
   }, [fbUser]);
 
@@ -1098,6 +1139,32 @@ export default function App() {
       try {
         await deleteDoc(doc(db, `businesses/${fbUser.uid}/cashouts`, id.toString()));
       } catch (e) {}
+    },
+    saveFinancing: async (f: Financing) => {
+      if (!fbUser || !f) return;
+      const docId = String(f.id).replace(/\//g, '_');
+      try {
+        const safeTotal = Math.max(0, Number(f.totalAmount) || 0);
+        const safeRemaining = Math.max(0, Number(f.remainingAmount) || 0);
+        await setDoc(doc(db, `businesses/${fbUser.uid}/financings`, docId), {
+          ...f,
+          customerName: String(f.customerName || 'Cliente').slice(0, 200),
+          totalAmount: safeTotal,
+          remainingAmount: safeRemaining,
+          status: f.status || (safeRemaining <= 0.009 ? 'completado' : 'activo')
+        });
+      } catch (e) {
+        handleFirestoreError(e, 'write', `businesses/${fbUser.uid}/financings/${docId}`);
+      }
+    },
+    deleteFinancing: async (id: string | number) => {
+      if (!fbUser) return;
+      const docId = String(id).replace(/\//g, '_');
+      try {
+        await deleteDoc(doc(db, `businesses/${fbUser.uid}/financings`, docId));
+      } catch (e) {
+        handleFirestoreError(e, 'delete', `businesses/${fbUser.uid}/financings/${docId}`);
+      }
     }
   };
 
@@ -1133,6 +1200,17 @@ export default function App() {
       usersList.forEach(u => {
         const ref = doc(collection(db, `businesses/${busId}/users`), u.id.toString());
         batch.set(ref, u);
+      });
+
+      // Migrate Financings
+      financingsList.forEach(f => {
+        const ref = doc(collection(db, `businesses/${busId}/financings`), String(f.id).replace(/\//g, '_'));
+        batch.set(ref, {
+          ...f,
+          customerName: String(f.customerName || 'Cliente').slice(0, 200),
+          totalAmount: Math.max(0, Number(f.totalAmount) || 0),
+          remainingAmount: Math.max(0, Number(f.remainingAmount) || 0)
+        });
       });
 
       // Commit
@@ -2538,6 +2616,13 @@ export default function App() {
   const [stockAdjustment, setStockAdjustment] = useState<string>('');
   const [viewingHistoryId, setViewingHistoryId] = useState<number | null>(null);
   const [financingCustomerFilter, setFinancingCustomerFilter] = useState<number | null>(null);
+  const [financingViewMode, setFinancingViewMode] = useState<'folders' | 'contracts'>('folders');
+  const [selectedFolderKey, setSelectedFolderKey] = useState<string | null>(null);
+  const [selectedDebtIds, setSelectedDebtIds] = useState<Array<string | number>>([]);
+  const [groupedAbonoAmount, setGroupedAbonoAmount] = useState<string>('');
+  const [groupedAbonoNote, setGroupedAbonoNote] = useState<string>('');
+  const [singleAbonoAmount, setSingleAbonoAmount] = useState<string>('');
+  const [singleAbonoNote, setSingleAbonoNote] = useState<string>('');
   const [showCommonProductDialog, setShowCommonProductDialog] = useState(false);
   const [showQuickChargeDialog, setShowQuickChargeDialog] = useState(false);
   const [quickChargeForm, setQuickChargeForm] = useState({
@@ -3607,26 +3692,29 @@ export default function App() {
         showMessage('Debe seleccionar un cliente para el financiamiento', 'error');
         return;
       }
+      const initialRemaining = Math.max(0, Math.round(((total - financingForm.downPayment) + Number.EPSILON) * 100) / 100);
       const newFinancing: Financing = {
         id: Date.now(),
         customerId: selectedCustomerId,
         customerName: customersList.find(c => c.id === selectedCustomerId)?.name || 'Cliente',
         totalAmount: total,
-        remainingAmount: total - financingForm.downPayment,
+        remainingAmount: initialRemaining,
         downPayment: financingForm.downPayment,
         installmentsCount: financingForm.installments,
         installmentsFrequency: financingForm.frequency,
         startDate: new Date().toISOString(),
-        status: 'activo',
+        status: initialRemaining <= 0.009 ? 'completado' : 'activo',
         payments: financingForm.downPayment > 0 ? [{
           id: Date.now() + 1,
           amount: financingForm.downPayment,
           date: new Date().toISOString(),
-          note: 'Enganche Inicial'
+          note: 'Enganche Inicial',
+          method: 'efectivo'
         }] : [],
         items: [...cart]
       };
       setFinancingsList(prev => [newFinancing, ...prev]);
+      cloudSync.saveFinancing(newFinancing);
     }
 
     setTipPercentage(0); // Reset tip after sale
@@ -3828,6 +3916,227 @@ export default function App() {
       return nextDate <= today;
     });
   }, [financingsList]);
+
+  const roundMoney = (val: number) => Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+
+  const getFinancingFolderKey = (f: Financing): string => {
+    if (f.customerId !== undefined && f.customerId !== null && String(f.customerId).trim() !== '') {
+      return `id:${String(f.customerId)}`;
+    }
+    return `name:${(f.customerName || 'Cliente').trim().toLowerCase()}`;
+  };
+
+  const clientFinancingFolders = useMemo<ClientFinancingFolder[]>(() => {
+    const map = new Map<string, Financing[]>();
+    financingsList.forEach(f => {
+      const key = getFinancingFolderKey(f);
+      const existing = map.get(key);
+      if (existing) existing.push(f);
+      else map.set(key, [f]);
+    });
+
+    const folders: ClientFinancingFolder[] = [];
+    map.forEach((items, folderKey) => {
+      const sortedNewest = [...items].sort((a, b) => new Date(b.startDate).getTime() - new Date(a.startDate).getTime());
+      const first = sortedNewest[0];
+      const customer = customersList.find(c =>
+        (first.customerId !== undefined && first.customerId !== null && String(c.id) === String(first.customerId)) ||
+        c.name.trim().toLowerCase() === (first.customerName || '').trim().toLowerCase()
+      );
+      const pendingFinancings = [...items]
+        .filter(f => roundMoney(f.remainingAmount) > 0.009 && f.status !== 'completado')
+        .sort((a, b) => {
+          const diff = new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
+          return diff !== 0 ? diff : Number(a.id) - Number(b.id);
+        });
+
+      const totalFinanced = roundMoney(items.reduce((sum, f) => sum + (Number(f.totalAmount) || 0), 0));
+      const totalRemaining = roundMoney(items.reduce((sum, f) => sum + Math.max(0, Number(f.remainingAmount) || 0), 0));
+      const totalPaid = roundMoney(Math.max(0, totalFinanced - totalRemaining));
+      const overdueCount = items.filter(f => f.status === 'atrasado' && roundMoney(f.remainingAmount) > 0.009).length;
+      const activeCount = items.filter(f => f.status === 'activo' && roundMoney(f.remainingAmount) > 0.009).length;
+      const completedCount = items.filter(f => f.status === 'completado' || roundMoney(f.remainingAmount) <= 0.009).length;
+      const folderStatus: 'atrasado' | 'activo' | 'completado' =
+        overdueCount > 0 ? 'atrasado' : (totalRemaining > 0.009 || activeCount > 0) ? 'activo' : 'completado';
+
+      const allDates = items.flatMap(f => [f.startDate, ...(f.payments || []).map(p => p.date)]).filter(Boolean);
+      const lastActivityDate = allDates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || first.startDate;
+
+      folders.push({
+        folderKey,
+        customerId: customer?.id ?? first.customerId ?? null,
+        customerName: customer?.name || first.customerName || 'Cliente',
+        customer,
+        financings: sortedNewest,
+        pendingFinancings,
+        totalFinanced,
+        totalRemaining,
+        totalPaid,
+        activeCount,
+        overdueCount,
+        completedCount,
+        folderStatus,
+        lastActivityDate
+      });
+    });
+
+    return folders.sort((a, b) => {
+      const aHasDebt = a.totalRemaining > 0.009 ? 1 : 0;
+      const bHasDebt = b.totalRemaining > 0.009 ? 1 : 0;
+      if (aHasDebt !== bHasDebt) return bHasDebt - aHasDebt;
+      if (a.overdueCount !== b.overdueCount) return b.overdueCount - a.overdueCount;
+      return new Date(b.lastActivityDate).getTime() - new Date(a.lastActivityDate).getTime();
+    });
+  }, [financingsList, customersList]);
+
+  const openClientFolder = (folderKey: string) => {
+    const folder = clientFinancingFolders.find(f => f.folderKey === folderKey);
+    setSelectedFolderKey(folderKey);
+    setSelectedFinancingId(null);
+    setSelectedDebtIds(folder ? folder.pendingFinancings.map(p => p.id) : []);
+    setGroupedAbonoAmount('');
+    setGroupedAbonoNote('');
+  };
+
+  const toggleDebtSelection = (financingId: string | number) => {
+    setSelectedDebtIds(prev => {
+      const exists = prev.some(id => String(id) === String(financingId));
+      if (exists) return prev.filter(id => String(id) !== String(financingId));
+      return [...prev, financingId];
+    });
+  };
+
+  const handleGroupedAbono = (folder: ClientFinancingFolder) => {
+    const targets = folder.pendingFinancings.filter(f =>
+      selectedDebtIds.some(id => String(id) === String(f.id))
+    );
+    if (targets.length === 0) {
+      showMessage('Seleccione o agrupe al menos una deuda pendiente', 'error');
+      return;
+    }
+
+    const totalGroupedRemaining = roundMoney(targets.reduce((sum, f) => sum + Math.max(0, Number(f.remainingAmount) || 0), 0));
+    const parsedAmount = roundMoney(parseFloat(groupedAbonoAmount));
+
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      showMessage('Ingrese un monto de abono válido mayor a 0', 'error');
+      return;
+    }
+    if (parsedAmount > totalGroupedRemaining + 0.01) {
+      showMessage(`El abono ($${parsedAmount.toFixed(2)}) excede la deuda agrupada ($${totalGroupedRemaining.toFixed(2)})`, 'error');
+      return;
+    }
+
+    let remainingToDistribute = Math.min(parsedAmount, totalGroupedRemaining);
+    const nowIso = new Date().toISOString();
+    const baseTime = Date.now();
+    const updatedMap = new Map<string, Financing>();
+
+    targets.forEach((f, idx) => {
+      if (remainingToDistribute <= 0.009) return;
+      const currentRem = roundMoney(Math.max(0, f.remainingAmount));
+      const applied = roundMoney(Math.min(currentRem, remainingToDistribute));
+      if (applied <= 0) return;
+
+      const nextRem = roundMoney(Math.max(0, currentRem - applied));
+      const isSettled = nextRem <= 0.009;
+      const noteText = groupedAbonoNote.trim()
+        ? `${groupedAbonoNote.trim()}${targets.length > 1 ? ` (Agrupado ${targets.length} deudas)` : ''}`
+        : targets.length > 1
+          ? `Abono agrupado (${targets.length} deudas)${isSettled ? ' - Saldado' : ''}`
+          : isSettled
+            ? 'Abono final - Cuenta saldada'
+            : 'Abono de cuota';
+
+      const newPayment: FinancingPayment = {
+        id: baseTime + idx + 1,
+        amount: applied,
+        date: nowIso,
+        note: noteText,
+        method: abonoMethod
+      };
+
+      const updatedFinancing: Financing = {
+        ...f,
+        remainingAmount: isSettled ? 0 : nextRem,
+        status: isSettled ? 'completado' : f.status,
+        payments: [...(f.payments || []), newPayment]
+      };
+
+      updatedMap.set(String(f.id), updatedFinancing);
+      remainingToDistribute = roundMoney(remainingToDistribute - applied);
+    });
+
+    if (updatedMap.size === 0) return;
+
+    setFinancingsList(prev => prev.map(item => updatedMap.get(String(item.id)) || item));
+    updatedMap.forEach(uf => cloudSync.saveFinancing(uf));
+
+    setSelectedDebtIds(prev => prev.filter(id => {
+      const uf = updatedMap.get(String(id));
+      return !uf || uf.remainingAmount > 0.009;
+    }));
+    setGroupedAbonoAmount('');
+    setGroupedAbonoNote('');
+
+    const appliedTotal = Math.min(parsedAmount, totalGroupedRemaining);
+    showMessage(`Abono de $${appliedTotal.toFixed(2)} aplicado a ${updatedMap.size} financiamiento(s)`, 'success');
+  };
+
+  const handleSettleGroupedDebts = (folder: ClientFinancingFolder, customTargets?: Financing[]) => {
+    const targets = customTargets ?? folder.pendingFinancings.filter(f =>
+      selectedDebtIds.some(id => String(id) === String(f.id))
+    );
+    if (targets.length === 0) {
+      showMessage('No hay deudas pendientes seleccionadas para saldar', 'error');
+      return;
+    }
+
+    const totalToSettle = roundMoney(targets.reduce((sum, f) => sum + Math.max(0, Number(f.remainingAmount) || 0), 0));
+    if (totalToSettle <= 0.009) return;
+
+    setConfirmDialog({
+      text: `¿Confirmas saldar ${targets.length === 1 ? 'el financiamiento seleccionado' : `las ${targets.length} deudas agrupadas`} de ${folder.customerName} por un total de $${totalToSettle.toFixed(2)} (${abonoMethod.toUpperCase()})?`,
+      onConfirm: () => {
+        const nowIso = new Date().toISOString();
+        const baseTime = Date.now();
+        const updatedMap = new Map<string, Financing>();
+
+        targets.forEach((f, idx) => {
+          const payoff = roundMoney(Math.max(0, f.remainingAmount));
+          if (payoff <= 0) return;
+          const noteText = groupedAbonoNote.trim()
+            ? `${groupedAbonoNote.trim()} (Saldo total)`
+            : targets.length > 1
+              ? `Saldo total de deudas agrupadas (${targets.length})`
+              : 'Saldo total de financiamiento';
+
+          const newPayment: FinancingPayment = {
+            id: baseTime + idx + 1,
+            amount: payoff,
+            date: nowIso,
+            note: noteText,
+            method: abonoMethod
+          };
+
+          updatedMap.set(String(f.id), {
+            ...f,
+            remainingAmount: 0,
+            status: 'completado',
+            payments: [...(f.payments || []), newPayment]
+          });
+        });
+
+        setFinancingsList(prev => prev.map(item => updatedMap.get(String(item.id)) || item));
+        updatedMap.forEach(uf => cloudSync.saveFinancing(uf));
+
+        setSelectedDebtIds(prev => prev.filter(id => !updatedMap.has(String(id))));
+        setGroupedAbonoAmount('');
+        setGroupedAbonoNote('');
+        showMessage(`¡Deudas de ${folder.customerName} saldadas por completo ($${totalToSettle.toFixed(2)})!`, 'success');
+      }
+    });
+  };
 
   const handleSaveCashOut = () => {
     const amount = parseFloat(cashOutForm.amount);
@@ -10707,29 +11016,39 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.95 }}
               className="w-full bg-white rounded-[2.5rem] shadow-2xl border-4 border-yellow-400 overflow-hidden min-h-[500px] sm:min-h-[700px] flex flex-col"
             >
-              <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-8 text-white flex justify-between items-center">
+              <div className="bg-gradient-to-r from-yellow-500 to-orange-500 p-6 sm:p-8 text-white flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div className="flex items-center gap-4">
                   <button 
-                    onClick={() => setCurrentView('ventas')}
-                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    onClick={() => {
+                      setSelectedFinancingId(null);
+                      setSelectedFolderKey(null);
+                      setCurrentView('ventas');
+                    }}
+                    className="bg-white/20 hover:bg-white/30 text-white px-3.5 py-2 rounded-xl text-xs uppercase font-black transition-all border border-white/30 hover:scale-105 active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm shrink-0"
                     title="Volver a Ventas"
                   >
                     <ArrowLeft size={16} />
                     <span>Volver a Ventas</span>
                   </button>
                   <div>
-                    <h2 className="text-4xl font-black uppercase italic tracking-tighter">Gestión de Financiamientos</h2>
-                    <p className="font-bold opacity-80">Seguimiento de cuotas y pagos pendientes</p>
+                    <h2 className="text-3xl sm:text-4xl font-black uppercase italic tracking-tighter">Gestión de Financiamientos</h2>
+                    <p className="font-bold opacity-80 text-xs sm:text-sm">Carpetas individuales por cliente, agrupación de deudas, abonos y saldos</p>
                   </div>
                 </div>
-                <div className="flex gap-4">
-                  <div className="bg-white/20 p-4 rounded-2xl backdrop-blur-sm border border-white/30 text-center min-w-[150px]">
-                    <span className="text-[10px] font-black uppercase block opacity-70">Por Cobrar Total</span>
-                    <span className="text-2xl font-black">${financingsList.reduce((acc, f) => acc + f.remainingAmount, 0).toFixed(2)}</span>
+                <div className="flex items-center gap-4 self-end sm:self-auto">
+                  <div className="bg-white/20 p-3 sm:p-4 rounded-2xl backdrop-blur-sm border border-white/30 text-center min-w-[140px]">
+                    <span className="text-[10px] font-black uppercase block opacity-75">Carpetas / Por Cobrar</span>
+                    <span className="text-xl sm:text-2xl font-black">
+                      {clientFinancingFolders.length} • ${financingsList.reduce((acc, f) => acc + Math.max(0, Number(f.remainingAmount) || 0), 0).toFixed(2)}
+                    </span>
                   </div>
                   <button 
-                    onClick={() => setCurrentView('ventas')}
-                    className="bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors self-start cursor-pointer"
+                    onClick={() => {
+                      setSelectedFinancingId(null);
+                      setSelectedFolderKey(null);
+                      setCurrentView('ventas');
+                    }}
+                    className="bg-white/20 hover:bg-white/30 p-2 rounded-xl transition-colors cursor-pointer"
                     title="Cerrar"
                   >
                     <X size={24} />
@@ -10737,251 +11056,78 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="p-8 flex-1 flex flex-col overflow-hidden">
-                {!selectedFinancingId ? (
+              <div className="p-6 sm:p-8 flex-1 flex flex-col overflow-hidden">
+                {selectedFinancingId ? (
                   <div className="flex-1 flex flex-col min-h-0">
-                    <div className="flex flex-col lg:flex-row gap-8 flex-1 min-h-0">
-                      {/* Lado Izquierdo: Listado y Filtros */}
-                      <div className="flex-1 flex flex-col min-h-0">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-                          <div className="bg-blue-50 p-6 rounded-3xl border-2 border-blue-100 flex items-center gap-4">
-                              <div className="p-4 bg-blue-100 rounded-2xl text-blue-600"><ClipboardList size={32} /></div>
-                              <div>
-                                <span className="text-[10px] font-black uppercase text-blue-400">Total Activos</span>
-                                <div className="text-3xl font-black text-blue-700">{financingsList.filter(f => f.status === 'activo').length}</div>
-                              </div>
-                          </div>
-                          <div className="bg-red-50 p-6 rounded-3xl border-2 border-red-100 flex items-center gap-4">
-                              <div className="p-4 bg-red-100 rounded-2xl text-red-600"><AlertTriangle size={32} /></div>
-                              <div>
-                                <span className="text-[10px] font-black uppercase text-red-400">En Atraso</span>
-                                <div className="text-3xl font-black text-red-700">{financingsList.filter(f => f.status === 'atrasado').length}</div>
-                              </div>
-                          </div>
-                          <div className="bg-green-50 p-6 rounded-3xl border-2 border-green-100 flex items-center gap-4">
-                              <div className="p-4 bg-green-100 rounded-2xl text-green-600"><CheckCircle2 size={32} /></div>
-                              <div>
-                                <span className="text-[10px] font-black uppercase text-green-400">Completados</span>
-                                <div className="text-3xl font-black text-green-700">{financingsList.filter(f => f.status === 'completado').length}</div>
-                              </div>
-                          </div>
-                        </div>
-
-                        <div className="flex-1 bg-gray-50 rounded-3xl border-2 border-gray-100 overflow-hidden flex flex-col min-h-0">
-                          <div className="bg-white p-4 border-b-2 border-gray-100 flex flex-col sm:flex-row gap-4 justify-between items-center">
-                            <div className="flex flex-col gap-1 w-full sm:w-1/2">
-                              <h3 className="font-black text-gray-400 uppercase text-[9px] tracking-widest">Filtrar por Cliente</h3>
-                              <CustomerSearchSelect 
-                                customers={customersList}
-                                value={financingCustomerFilter}
-                                onChange={setFinancingCustomerFilter}
-                                placeholder="Todos los clientes"
-                                colorScheme="yellow"
-                                className="w-full"
-                              />
-                            </div>
-                            <div className="flex flex-col gap-1 items-end w-full sm:w-auto">
-                              <h3 className="font-black text-gray-400 uppercase text-[9px] tracking-widest">Estado</h3>
-                              <div className="flex bg-gray-100 p-1 rounded-xl gap-1 overflow-x-auto w-full sm:w-auto">
-                                {(['todos', 'activo', 'atrasado', 'completado'] as const).map((status) => (
-                                  <button
-                                    key={status}
-                                    onClick={() => setFinancingStatusFilter(status)}
-                                    className={`px-4 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-tighter transition-all whitespace-nowrap ${
-                                      financingStatusFilter === status 
-                                        ? 'bg-white text-yellow-600 shadow-sm' 
-                                        : 'text-gray-400 hover:text-gray-600'
-                                    }`}
-                                  >
-                                    {status}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-                            <div className="grid grid-cols-1 gap-4">
-                              {financingsList.filter(f => 
-                                (financingStatusFilter === 'todos' || f.status === financingStatusFilter) &&
-                                (financingCustomerFilter === null || f.customerId === financingCustomerFilter)
-                              ).length > 0 ? (
-                                financingsList
-                                  .filter(f => 
-                                    (financingStatusFilter === 'todos' || f.status === financingStatusFilter) &&
-                                    (financingCustomerFilter === null || f.customerId === financingCustomerFilter)
-                                  )
-                                  .map(f => (
-                                    <div 
-                                      key={f.id}
-                                      className="bg-white p-6 rounded-2xl border-2 border-gray-100 hover:border-yellow-400 transition-all flex items-center justify-between group shadow-sm"
-                                    >
-                                      <div className="flex items-center gap-6">
-                                        <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-white font-black text-xl ${
-                                          f.status === 'activo' ? 'bg-blue-500' : f.status === 'completado' ? 'bg-green-500' : 'bg-red-500'
-                                        }`}>
-                                          {f.customerName.charAt(0)}
-                                        </div>
-                                        <div className="text-left">
-                                          <h4 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter">{f.customerName}</h4>
-                                          <div className="flex items-center gap-4 mt-1">
-                                            <span className="text-xs font-bold text-gray-400">Monto: <span className="text-gray-600">${f.totalAmount.toFixed(2)}</span></span>
-                                            <span className="text-xs font-bold text-gray-400">Restante: <span className="text-red-500 font-black">${f.remainingAmount.toFixed(2)}</span></span>
-                                          </div>
-                                        </div>
-                                      </div>
-                                      <div className="flex flex-col items-end gap-3">
-                                        <div className="flex items-center gap-2">
-                                          <button 
-                                            onClick={() => setViewingHistoryId(f.id)}
-                                            className="bg-gray-100 hover:bg-yellow-100 text-gray-500 hover:text-yellow-600 p-2 rounded-xl transition-all flex items-center gap-2"
-                                            title="Ver Historial de Pagos"
-                                          >
-                                            <History size={16} />
-                                            <span className="text-[10px] font-black uppercase">Historial</span>
-                                          </button>
-                                          <span className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${
-                                            f.status === 'activo' ? 'bg-blue-100 text-blue-600' : f.status === 'completado' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'
-                                          }`}>
-                                            {f.status}
-                                          </span>
-                                        </div>
-                                        <button 
-                                          onClick={() => setSelectedFinancingId(f.id)}
-                                          className="flex items-center gap-1 text-gray-400 group-hover:text-yellow-600 transition-colors"
-                                        >
-                                          <span className="text-xs font-black uppercase">Detalles</span>
-                                          <ArrowRight size={16} />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))
-                              ) : (
-                                <div className="py-20 text-center opacity-20">
-                                  <CreditCard size={80} className="mx-auto mb-4" />
-                                  <p className="text-2xl font-black uppercase whitespace-pre-line">
-                                    {financingStatusFilter === 'todos' 
-                                      ? 'No hay financiamientos registrados' 
-                                      : `No hay cuentas con estado\n"${financingStatusFilter.toUpperCase()}"`}
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Lado Derecho: Recordatorios Automáticos */}
-                      <div className="w-full lg:w-[380px] flex flex-col gap-6">
-                        <div className="bg-yellow-50 rounded-3xl border-4 border-yellow-400 p-6 shadow-xl flex-1 flex flex-col overflow-hidden">
-                           <div className="flex items-center gap-3 mb-6">
-                              <div className="p-3 bg-yellow-400 rounded-2xl text-white shadow-lg">
-                                <Bell size={24} />
-                              </div>
-                              <div>
-                                <h3 className="font-black text-yellow-800 text-lg uppercase italic tracking-tighter">Recordatorios</h3>
-                                <p className="text-[10px] font-bold text-yellow-600 uppercase tracking-widest">Sugeridos para hoy</p>
-                              </div>
-                           </div>
-
-                           <div className="flex-1 overflow-y-auto space-y-4 pr-2 custom-scrollbar">
-                              {pendingReminders.length > 0 ? (
-                                pendingReminders.map(f => (
-                                  <div key={f.id} className="bg-white rounded-2xl p-4 border-2 border-yellow-200 shadow-sm hover:border-yellow-500 transition-all">
-                                    <div className="flex items-center gap-3 mb-4">
-                                      <div className="w-10 h-10 bg-yellow-100 rounded-xl flex items-center justify-center text-yellow-700 font-black">
-                                        {f.customerName.charAt(0)}
-                                      </div>
-                                      <div className="flex-1 min-w-0">
-                                        <h4 className="font-black text-gray-800 uppercase text-xs truncate italic">{f.customerName}</h4>
-                                        <p className="text-[10px] font-bold text-red-500">Saldo: ${f.remainingAmount.toFixed(2)}</p>
-                                      </div>
-                                    </div>
-                                    <button 
-                                      onClick={() => {
-                                        const customer = customersList.find(c => c.id === f.customerId);
-                                        if (!customer?.phone) {
-                                          showMessage('El cliente no tiene teléfono', 'error');
-                                          return;
-                                        }
-                                        const installmentAmount = (f.totalAmount - f.downPayment) / f.installmentsCount;
-                                        const message = `Hola ${f.customerName}, le saludamos de Y.G Facturación. Le recordamos que tiene un pago pendiente por su financiamiento.\n\n*Saldo:* $${f.remainingAmount.toFixed(2)}\n*Cuota:* $${installmentAmount.toFixed(2)}\n\nFavor pasar por caja. ¡Gracias!`;
-                                        const phone = customer.phone.replace(/\D/g, '');
-                                        window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank');
-                                      }}
-                                      className="w-full bg-green-500 hover:bg-green-600 text-white py-2 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 transition-all shadow-md active:scale-95"
-                                    >
-                                      <MessageCircle size={14} /> Enviar WhatsApp
-                                    </button>
-                                  </div>
-                                ))
-                              ) : (
-                                <div className="py-12 text-center text-gray-400 font-bold opacity-50 flex flex-col items-center gap-3">
-                                   <CheckCircle size={48} />
-                                   <p className="text-xs uppercase tracking-widest">Al día. No hay recordatorios pendientes.</p>
-                                </div>
-                              )}
-                           </div>
-                           
-                           {pendingReminders.length > 0 && (
-                             <div className="mt-6 pt-4 border-t-2 border-yellow-200">
-                                <p className="text-[9px] font-bold text-yellow-700 text-center uppercase tracking-widest leading-tight">
-                                  La "Inteligencia de Cobro" detecta clientes que no han abonado en su frecuencia pactada.
-                                </p>
-                             </div>
-                           )}
-                        </div>
-                      </div>
+                    <div className="flex flex-wrap items-center gap-3 mb-6">
+                      <button 
+                        onClick={() => {
+                          setSelectedFinancingId(null);
+                          setSingleAbonoAmount('');
+                          setSingleAbonoNote('');
+                        }}
+                        className="flex items-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2 rounded-xl font-black text-xs uppercase tracking-wider hover:translate-x-[-4px] transition-transform shadow-md cursor-pointer"
+                      >
+                        <ArrowLeft size={16} />
+                        {selectedFolderKey ? 'Volver a la Carpeta del Cliente' : 'Volver a Financiamientos'}
+                      </button>
+                      {!selectedFolderKey && (() => {
+                        const currentF = financingsList.find(x => x.id === selectedFinancingId);
+                        if (!currentF) return null;
+                        return (
+                          <button
+                            onClick={() => openClientFolder(getFinancingFolderKey(currentF))}
+                            className="flex items-center gap-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border-2 border-amber-300 px-4 py-2 rounded-xl font-black text-xs uppercase tracking-wider transition-all cursor-pointer"
+                          >
+                            <FolderOpen size={16} /> Abrir Carpeta de {currentF.customerName}
+                          </button>
+                        );
+                      })()}
                     </div>
-                  </div>
-                ) : (
-                  <div className="flex-1 flex flex-col min-h-0">
-                    <button 
-                      onClick={() => setSelectedFinancingId(null)}
-                      className="flex items-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2 rounded-xl font-black text-xs uppercase tracking-wider mb-6 hover:translate-x-[-4px] transition-transform self-start shadow-md cursor-pointer"
-                    >
-                      <ArrowLeft size={16} /> Volver a la lista de financiamientos
-                    </button>
 
                     {(() => {
                       const f = financingsList.find(x => x.id === selectedFinancingId);
                       if (!f) return null;
+                      const isSettled = roundMoney(f.remainingAmount) <= 0.009 || f.status === 'completado';
                       return (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 flex-1 min-h-0 overflow-y-auto custom-scrollbar pb-8">
                           {/* Columna Izquierda: Detalles */}
-                          <div className="lg:col-span-2 space-y-8">
-                            <div className="bg-gray-50 rounded-[2.5rem] p-8 border-2 border-gray-100">
-                               <div className="flex justify-between items-start mb-8">
+                          <div className="lg:col-span-2 space-y-6">
+                            <div className="bg-gray-50 rounded-[2.5rem] p-6 sm:p-8 border-2 border-gray-100">
+                               <div className="flex flex-wrap justify-between items-start gap-4 mb-8">
                                   <div className="flex items-center gap-4">
-                                     <div className="w-20 h-20 bg-yellow-400 rounded-3xl flex items-center justify-center text-white text-3xl font-black shadow-lg">
+                                     <div className="w-16 h-16 sm:w-20 sm:h-20 bg-yellow-400 rounded-3xl flex items-center justify-center text-white text-3xl font-black shadow-lg">
                                        {f.customerName.charAt(0)}
                                      </div>
                                      <div>
-                                        <div className="flex items-center gap-3">
-                                          <h3 className="text-3xl font-black text-gray-800 uppercase italic tracking-tighter">{f.customerName}</h3>
+                                        <div className="flex flex-wrap items-center gap-3">
+                                          <h3 className="text-2xl sm:text-3xl font-black text-gray-800 uppercase italic tracking-tighter">{f.customerName}</h3>
                                           <button 
                                             onClick={() => {
-                                              const customer = customersList.find(c => c.id === f.customerId);
+                                              const customer = customersList.find(c => String(c.id) === String(f.customerId));
                                               if (!customer?.phone) {
                                                 showMessage('El cliente no tiene teléfono registrado', 'error');
                                                 return;
                                               }
-                                              const installmentAmount = (f.totalAmount - f.downPayment) / f.installmentsCount;
+                                              const installmentAmount = f.installmentsCount > 0 ? (f.totalAmount - f.downPayment) / f.installmentsCount : f.remainingAmount;
                                               const message = `Hola ${f.customerName}, le saludamos de Y.G Facturación. Le recordamos su compromiso de pago de su financiamiento:\n\n*Saldo Pendiente:* $${f.remainingAmount.toFixed(2)}\n*Cuota Próxima:* $${installmentAmount.toFixed(2)} (${f.installmentsFrequency})\n\nPuede pasar por la tienda para realizar su abono. ¡Gracias!`;
                                               const phone = customer.phone.replace(/\D/g, '');
                                               window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank');
                                             }}
-                                            className="bg-green-500 hover:bg-green-600 text-white px-3 py-1 rounded-lg flex items-center gap-2 transition-all shadow-md active:scale-95"
+                                            className="bg-green-500 hover:bg-green-600 text-white px-3 py-1 rounded-lg flex items-center gap-2 transition-all shadow-md active:scale-95 cursor-pointer"
                                             title="Enviar recordatorio por WhatsApp"
                                           >
                                             <MessageCircle size={16} />
                                             <span className="text-[10px] font-black uppercase">WhatsApp</span>
                                           </button>
                                         </div>
-                                        <p className="text-gray-400 font-bold uppercase text-xs tracking-widest">Contrato #{f.id.toString().slice(-6)}</p>
+                                        <p className="text-gray-400 font-bold uppercase text-xs tracking-widest mt-1">
+                                          Contrato #{f.id.toString().slice(-6)} • {f.installmentsCount} cuotas ({f.installmentsFrequency})
+                                        </p>
                                      </div>
                                   </div>
                                   <div className="text-right">
-                                     <span className={`px-6 py-2 rounded-2xl text-xs font-black uppercase tracking-widest border-2 ${
+                                     <span className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest border-2 inline-block ${
                                        f.status === 'activo' ? 'bg-blue-50 border-blue-200 text-blue-600' : 
                                        f.status === 'completado' ? 'bg-green-50 border-green-200 text-green-600' : 
                                        'bg-red-50 border-red-200 text-red-600'
@@ -11003,148 +11149,975 @@ export default function App() {
                                   </div>
                                   <div className="bg-white p-4 rounded-2xl border border-gray-100 text-center">
                                      <span className="text-[10px] font-black text-gray-400 block uppercase mb-1">Monto Pagado</span>
-                                     <span className="text-xl font-black text-blue-600">${(f.totalAmount - f.remainingAmount).toFixed(2)}</span>
+                                     <span className="text-xl font-black text-blue-600">${Math.max(0, f.totalAmount - f.remainingAmount).toFixed(2)}</span>
                                   </div>
-                                  <div className="bg-white p-6 rounded-3xl border-4 border-yellow-400 text-center shadow-xl">
+                                  <div className="bg-white p-5 rounded-3xl border-4 border-yellow-400 text-center shadow-xl">
                                      <span className="text-[10px] font-black text-yellow-600 block uppercase mb-1">Faltante</span>
-                                     <span className="text-2xl font-black text-red-600">${f.remainingAmount.toFixed(2)}</span>
+                                     <span className="text-2xl font-black text-red-600">${Math.max(0, f.remainingAmount).toFixed(2)}</span>
                                   </div>
                                </div>
 
-                               <div className="mt-12">
+                               {f.items && f.items.length > 0 && (
+                                 <div className="mt-8">
+                                   <h4 className="text-xs font-black uppercase text-gray-400 tracking-widest mb-3 flex items-center gap-2">
+                                     <Package size={14} /> Productos Financiados
+                                   </h4>
+                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                     {f.items.map((item, idx) => (
+                                       <div key={idx} className="bg-white px-4 py-2.5 rounded-xl border border-gray-200 flex justify-between items-center text-xs">
+                                         <span className="font-bold text-gray-700 truncate pr-2">{item.quantity}x {item.name}</span>
+                                         <span className="font-black text-gray-900 shrink-0">${(item.price * item.quantity).toFixed(2)}</span>
+                                       </div>
+                                     ))}
+                                   </div>
+                                 </div>
+                               )}
+
+                               <div className="mt-8">
                                   <h4 className="text-xs font-black uppercase text-gray-400 tracking-widest mb-4 flex items-center gap-2">
                                     <History size={14} /> Historial de Pagos
                                   </h4>
                                   <div className="space-y-3">
-                                    {f.payments.map((p, idx) => (
-                                      <div key={idx} className="bg-white p-4 rounded-2xl border-2 border-gray-100 flex justify-between items-center">
+                                    {(f.payments || []).map((p, idx) => (
+                                      <div key={p.id || idx} className="bg-white p-4 rounded-2xl border-2 border-gray-100 flex justify-between items-center">
                                         <div className="flex items-center gap-4">
                                            <div className="bg-green-100 p-2 rounded-xl text-green-600"><Check size={16} /></div>
                                            <div>
                                              <div className="text-sm font-black text-gray-800">{p.note}</div>
-                                             <div className="text-[10px] font-bold text-gray-400">{new Date(p.date).toLocaleString()}</div>
+                                             <div className="text-[10px] font-bold text-gray-400">
+                                               {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
+                                             </div>
                                            </div>
                                         </div>
                                         <div className="text-lg font-black text-green-600">+ ${p.amount.toFixed(2)}</div>
                                       </div>
                                     ))}
-                                    {f.payments.length === 0 && <p className="text-center py-8 text-gray-400 font-bold italic">No hay pagos registrados aún.</p>}
+                                    {(!f.payments || f.payments.length === 0) && <p className="text-center py-8 text-gray-400 font-bold italic">No hay pagos registrados aún.</p>}
                                   </div>
                                </div>
                             </div>
                           </div>
 
-                          {/* Columna Derecha: Registrar Pago */}
+                          {/* Columna Derecha: Registrar Pago Individual */}
                           <div className="lg:col-span-1">
-                            <div className="bg-yellow-50 rounded-[2.5rem] p-8 border-4 border-yellow-400 shadow-2xl space-y-6 sticky top-4">
+                            <div className="bg-yellow-50 rounded-[2.5rem] p-6 sm:p-8 border-4 border-yellow-400 shadow-2xl space-y-6 sticky top-4">
                                <div className="text-center">
                                  <div className="w-16 h-16 bg-yellow-400 rounded-2xl flex items-center justify-center text-white mx-auto mb-4 shadow-lg">
                                    <DollarSign size={32} />
                                  </div>
-                                 <h3 className="text-2xl font-black text-yellow-700 uppercase italic">Abono a Cuenta</h3>
-                                 <p className="text-xs font-bold text-yellow-600 uppercase tracking-widest">Registrar nueva cuota</p>
+                                 <h3 className="text-2xl font-black text-yellow-700 uppercase italic">Abono a Contrato</h3>
+                                 <p className="text-xs font-bold text-yellow-600 uppercase tracking-widest">
+                                   {isSettled ? 'Cuenta completada' : `Saldo actual: $${f.remainingAmount.toFixed(2)}`}
+                                 </p>
                                </div>
 
-                               <div className="space-y-4">
-                                  <div className="space-y-1">
-                                    <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Monto del Pago</label>
-                                    <div className="relative">
-                                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-2xl font-black text-yellow-700">$</span>
-                                      <input 
-                                        type="number"
-                                        id="payment-amount"
-                                        placeholder="0.00"
-                                        className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 pl-10 text-2xl font-black text-yellow-700 outline-none focus:border-yellow-500 transition-all"
-                                      />
-                                    </div>
-                                  </div>
-                                  <div className="space-y-1">
-                                    <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Observación (Opcional)</label>
-                                    <input 
-                                      type="text"
-                                      id="payment-note"
-                                      placeholder="Ej: Cuota 2"
-                                      className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 font-bold text-gray-700 outline-none focus:border-yellow-500 transition-all"
-                                    />
-                                  </div>
-                                  <div className="space-y-2">
-                                    <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Método de Pago</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                      {[
-                                        { id: 'efectivo', icon: DollarSign, label: 'Efectivo' },
-                                        { id: 'tarjeta', icon: CreditCard, label: 'Tarjeta' },
-                                        { id: 'transferencia', icon: ArrowRightLeft, label: 'Transf.' },
-                                      ].map((m) => (
-                                        <button
-                                          key={m.id}
-                                          onClick={() => setAbonoMethod(m.id)}
-                                          className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${
-                                           abonoMethod === m.id 
-                                             ? 'bg-yellow-100 border-yellow-500 text-yellow-700 shadow-inner' 
-                                             : 'bg-white border-yellow-100 text-yellow-500 hover:border-yellow-200'
-                                          }`}
-                                        >
-                                          <m.icon size={16} />
-                                          <span className="text-[8px] font-black uppercase mt-1">{m.label}</span>
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                               </div>
+                               {!isSettled ? (
+                                 <>
+                                   <div className="space-y-4">
+                                      <div className="space-y-1">
+                                        <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Monto del Pago</label>
+                                        <div className="relative">
+                                          <span className="absolute left-4 top-1/2 -translate-y-1/2 text-2xl font-black text-yellow-700">$</span>
+                                          <input 
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={singleAbonoAmount}
+                                            onChange={(e) => setSingleAbonoAmount(e.target.value)}
+                                            placeholder="0.00"
+                                            className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 pl-10 text-2xl font-black text-yellow-700 outline-none focus:border-yellow-500 transition-all"
+                                          />
+                                        </div>
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Observación (Opcional)</label>
+                                        <input 
+                                          type="text"
+                                          value={singleAbonoNote}
+                                          onChange={(e) => setSingleAbonoNote(e.target.value)}
+                                          placeholder="Ej: Cuota 2"
+                                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 font-bold text-gray-700 outline-none focus:border-yellow-500 transition-all"
+                                        />
+                                      </div>
+                                      <div className="space-y-2">
+                                        <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Método de Pago</label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                          {[
+                                            { id: 'efectivo', icon: DollarSign, label: 'Efectivo' },
+                                            { id: 'tarjeta', icon: CreditCard, label: 'Tarjeta' },
+                                            { id: 'transferencia', icon: ArrowRightLeft, label: 'Transf.' },
+                                          ].map((m) => (
+                                            <button
+                                              key={m.id}
+                                              onClick={() => setAbonoMethod(m.id)}
+                                              className={`flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                                               abonoMethod === m.id 
+                                                 ? 'bg-yellow-100 border-yellow-500 text-yellow-700 shadow-inner' 
+                                                 : 'bg-white border-yellow-100 text-yellow-500 hover:border-yellow-200'
+                                              }`}
+                                            >
+                                              <m.icon size={16} />
+                                              <span className="text-[8px] font-black uppercase mt-1">{m.label}</span>
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                   </div>
 
-                               <button 
-                                 onClick={() => {
-                                   const amountInput = document.getElementById('payment-amount') as HTMLInputElement;
-                                   const noteInput = document.getElementById('payment-note') as HTMLInputElement;
-                                   const amount = parseFloat(amountInput.value);
-                                   if (isNaN(amount) || amount <= 0) {
-                                     showMessage('Ingrese un monto válido', 'error');
-                                     return;
-                                   }
-                                   if (amount > f.remainingAmount) {
-                                     showMessage('El monto excede el saldo restante', 'error');
-                                     return;
-                                   }
+                                   <div className="space-y-3">
+                                     <button 
+                                       onClick={() => {
+                                         const amount = roundMoney(parseFloat(singleAbonoAmount));
+                                         if (isNaN(amount) || amount <= 0) {
+                                           showMessage('Ingrese un monto válido', 'error');
+                                           return;
+                                         }
+                                         if (amount > f.remainingAmount + 0.01) {
+                                           showMessage('El monto excede el saldo restante', 'error');
+                                           return;
+                                         }
+                                         const applied = Math.min(amount, roundMoney(f.remainingAmount));
+                                         const nextRem = roundMoney(Math.max(0, f.remainingAmount - applied));
+                                         const settledNow = nextRem <= 0.009;
 
-                                   const newPayment: FinancingPayment = {
-                                     id: Date.now(),
-                                     amount: amount,
-                                     date: new Date().toISOString(),
-                                     note: noteInput.value || `Abono de cuota`,
-                                     method: abonoMethod
-                                   };
+                                         const newPayment: FinancingPayment = {
+                                           id: Date.now(),
+                                           amount: applied,
+                                           date: new Date().toISOString(),
+                                           note: singleAbonoNote.trim() || (settledNow ? 'Abono final - Cuenta saldada' : 'Abono de cuota'),
+                                           method: abonoMethod
+                                         };
 
-                                   const updatedFinancings = financingsList.map(item => {
-                                     if (item.id === f.id) {
-                                       const newRemaining = item.remainingAmount - amount;
-                                       return {
-                                         ...item,
-                                         remainingAmount: newRemaining,
-                                         status: newRemaining <= 0 ? 'completado' : item.status,
-                                         payments: [...item.payments, newPayment]
-                                       };
-                                     }
-                                     return item;
-                                   });
+                                         const updatedFinancing: Financing = {
+                                           ...f,
+                                           remainingAmount: settledNow ? 0 : nextRem,
+                                           status: settledNow ? 'completado' : f.status,
+                                           payments: [...(f.payments || []), newPayment]
+                                         };
 
-                                   setFinancingsList(updatedFinancings as Financing[]);
-                                   amountInput.value = '';
-                                   noteInput.value = '';
-                                   showMessage('Pago registrado con éxito', 'success');
-                                 }}
-                                 className="w-full bg-yellow-600 text-white py-5 rounded-2xl font-black text-xl shadow-[0_8px_0_0_rgba(180,83,9,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3"
-                               >
-                                 <Plus size={24} /> REGISTRAR ABONO
-                               </button>
+                                         setFinancingsList(prev => prev.map(item => item.id === f.id ? updatedFinancing : item));
+                                         cloudSync.saveFinancing(updatedFinancing);
+                                         if (settledNow) {
+                                           setSelectedDebtIds(prev => prev.filter(id => String(id) !== String(f.id)));
+                                         }
+                                         setSingleAbonoAmount('');
+                                         setSingleAbonoNote('');
+                                         showMessage(settledNow ? '¡Contrato saldado con éxito!' : 'Pago registrado con éxito', 'success');
+                                       }}
+                                       className="w-full bg-yellow-600 hover:bg-yellow-700 text-white py-4 rounded-2xl font-black text-lg shadow-[0_6px_0_0_rgba(180,83,9,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3 cursor-pointer"
+                                     >
+                                       <Plus size={22} /> REGISTRAR ABONO
+                                     </button>
+
+                                     <button
+                                       onClick={() => {
+                                         const payoff = roundMoney(f.remainingAmount);
+                                         setConfirmDialog({
+                                           text: `¿Confirmas saldar por completo el contrato #${f.id.toString().slice(-6)} de ${f.customerName} por $${payoff.toFixed(2)} (${abonoMethod.toUpperCase()})?`,
+                                           onConfirm: () => {
+                                             const newPayment: FinancingPayment = {
+                                               id: Date.now(),
+                                               amount: payoff,
+                                               date: new Date().toISOString(),
+                                               note: singleAbonoNote.trim() || 'Saldo total de contrato',
+                                               method: abonoMethod
+                                             };
+                                             const updatedFinancing: Financing = {
+                                               ...f,
+                                               remainingAmount: 0,
+                                               status: 'completado',
+                                               payments: [...(f.payments || []), newPayment]
+                                             };
+                                             setFinancingsList(prev => prev.map(item => item.id === f.id ? updatedFinancing : item));
+                                             cloudSync.saveFinancing(updatedFinancing);
+                                             setSelectedDebtIds(prev => prev.filter(id => String(id) !== String(f.id)));
+                                             setSingleAbonoAmount('');
+                                             setSingleAbonoNote('');
+                                             showMessage(`¡Contrato saldado por $${payoff.toFixed(2)}!`, 'success');
+                                           }
+                                         });
+                                       }}
+                                       className="w-full bg-green-600 hover:bg-green-700 text-white py-3.5 rounded-2xl font-black text-sm uppercase tracking-wider shadow-[0_4px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                                     >
+                                       <CheckCircle2 size={18} /> SALDAR CUENTA (${f.remainingAmount.toFixed(2)})
+                                     </button>
+                                   </div>
+                                 </>
+                               ) : (
+                                 <div className="bg-green-50 border-2 border-green-200 rounded-2xl p-6 text-center space-y-2">
+                                   <CheckCircle2 size={40} className="text-green-600 mx-auto" />
+                                   <p className="font-black text-green-700 uppercase text-sm">Financiamiento Saldado</p>
+                                   <p className="text-xs font-bold text-green-600">Este contrato ya fue pagado en su totalidad.</p>
+                                 </div>
+                               )}
 
                                <div className="text-center">
-                                  <p className="text-[10px] font-bold text-yellow-600 italic">Cada pago se registra en el historial local automáticamente.</p>
+                                  <p className="text-[10px] font-bold text-yellow-600 italic">Cada abono o saldo queda registrado en el historial y en el corte de caja.</p>
                                </div>
                             </div>
                           </div>
                         </div>
                       );
                     })()}
+                  </div>
+                ) : selectedFolderKey ? (
+                  (() => {
+                    const folder = clientFinancingFolders.find(fl => fl.folderKey === selectedFolderKey);
+                    if (!folder) {
+                      return (
+                        <div className="flex-1 flex flex-col items-center justify-center py-20 gap-4">
+                          <Folder size={64} className="text-gray-300" />
+                          <p className="font-black text-gray-500 uppercase">Carpeta no encontrada</p>
+                          <button
+                            onClick={() => setSelectedFolderKey(null)}
+                            className="bg-yellow-500 text-white px-5 py-2.5 rounded-xl font-black text-xs uppercase cursor-pointer"
+                          >
+                            Volver a Carpetas
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    const selectedTargets = folder.pendingFinancings.filter(f =>
+                      selectedDebtIds.some(id => String(id) === String(f.id))
+                    );
+                    const totalGroupedDebt = roundMoney(selectedTargets.reduce((sum, f) => sum + Math.max(0, Number(f.remainingAmount) || 0), 0));
+                    const allClientPayments = folder.financings
+                      .flatMap(f => (f.payments || []).map(p => ({ ...p, financingId: f.id })))
+                      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+                    return (
+                      <div className="flex-1 flex flex-col min-h-0">
+                        {/* Encabezado de Carpeta del Cliente */}
+                        <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button
+                              onClick={() => {
+                                setSelectedFolderKey(null);
+                                setSelectedDebtIds([]);
+                                setGroupedAbonoAmount('');
+                                setGroupedAbonoNote('');
+                              }}
+                              className="flex items-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-red-800 px-4 py-2 rounded-xl font-black text-xs uppercase tracking-wider hover:translate-x-[-4px] transition-transform shadow-md cursor-pointer"
+                            >
+                              <ArrowLeft size={16} /> Volver a Carpetas
+                            </button>
+                            <div className="flex items-center gap-3 bg-amber-50 border-2 border-amber-300 px-4 py-2 rounded-2xl">
+                              <FolderOpen size={22} className="text-amber-600 shrink-0" />
+                              <div>
+                                <div className="text-sm sm:text-base font-black text-gray-800 uppercase italic leading-tight">
+                                  Carpeta: {folder.customerName}
+                                </div>
+                                <div className="text-[10px] font-bold text-amber-700 uppercase">
+                                  {folder.financings.length} financiamiento(s) • {folder.pendingFinancings.length} pendiente(s)
+                                  {folder.customer?.phone ? ` • Tel: ${folder.customer.phone}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {folder.pendingFinancings.length > 0 && (
+                              <button
+                                onClick={() => setSelectedDebtIds(folder.pendingFinancings.map(f => f.id))}
+                                className="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-md transition-all cursor-pointer active:scale-95"
+                              >
+                                <Layers size={16} />
+                                Agrupar Todas las Deudas (${folder.totalRemaining.toFixed(2)})
+                              </button>
+                            )}
+                            {folder.totalRemaining > 0.009 && (
+                              <button
+                                onClick={() => {
+                                  if (!folder.customer?.phone) {
+                                    showMessage('El cliente no tiene teléfono registrado', 'error');
+                                    return;
+                                  }
+                                  const message = `Hola ${folder.customerName}, le saludamos de Y.G Facturación. Le enviamos el resumen de su carpeta de financiamientos:\n\n*Cuentas Pendientes:* ${folder.pendingFinancings.length}\n*Saldo Agrupado Total:* $${folder.totalRemaining.toFixed(2)}\n\nPuede pasar por caja para abonar o saldar sus cuentas. ¡Gracias!`;
+                                  const phone = folder.customer.phone.replace(/\D/g, '');
+                                  window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank');
+                                }}
+                                className="bg-green-500 hover:bg-green-600 text-white px-4 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-md transition-all cursor-pointer active:scale-95"
+                              >
+                                <MessageCircle size={16} /> WhatsApp Carpeta
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Resumen Financiero de la Carpeta */}
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                          <div className="bg-gray-50 border-2 border-gray-100 rounded-2xl p-4">
+                            <span className="text-[10px] font-black uppercase text-gray-400 block">Total Financiado</span>
+                            <span className="text-xl font-black text-gray-800">${folder.totalFinanced.toFixed(2)}</span>
+                          </div>
+                          <div className="bg-blue-50 border-2 border-blue-100 rounded-2xl p-4">
+                            <span className="text-[10px] font-black uppercase text-blue-500 block">Total Abonado</span>
+                            <span className="text-xl font-black text-blue-700">${folder.totalPaid.toFixed(2)}</span>
+                          </div>
+                          <div className="bg-red-50 border-2 border-red-200 rounded-2xl p-4">
+                            <span className="text-[10px] font-black uppercase text-red-500 block">Deuda Total Pendiente</span>
+                            <span className="text-2xl font-black text-red-600">${folder.totalRemaining.toFixed(2)}</span>
+                          </div>
+                          <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4">
+                            <span className="text-[10px] font-black uppercase text-amber-700 block">Agrupado Seleccionado</span>
+                            <span className="text-2xl font-black text-amber-700">
+                              {selectedTargets.length} • ${totalGroupedDebt.toFixed(2)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Contenido de la Carpeta: Lista de Deudas + Panel Pago Agrupado */}
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0 overflow-y-auto custom-scrollbar pb-4">
+                          {/* Columna Izquierda: Todos los financiamientos del cliente + Historial consolidado */}
+                          <div className="lg:col-span-2 space-y-6">
+                            <div className="bg-gray-50 rounded-3xl border-2 border-gray-100 p-5">
+                              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                                <div>
+                                  <h3 className="font-black text-gray-800 uppercase text-sm tracking-tight">
+                                    Todos los Financiamientos del Cliente ({folder.financings.length})
+                                  </h3>
+                                  <p className="text-[11px] font-bold text-gray-400">
+                                    Marca las deudas pendientes que deseas agrupar para abonar o saldar juntas.
+                                  </p>
+                                </div>
+                                {folder.pendingFinancings.length > 0 && (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      onClick={() => setSelectedDebtIds(folder.pendingFinancings.map(f => f.id))}
+                                      className="bg-amber-100 hover:bg-amber-200 text-amber-800 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase transition-colors cursor-pointer"
+                                    >
+                                      Seleccionar Todas ({folder.pendingFinancings.length})
+                                    </button>
+                                    {selectedTargets.length > 0 && (
+                                      <button
+                                        onClick={() => setSelectedDebtIds([])}
+                                        className="bg-gray-200 hover:bg-gray-300 text-gray-700 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase transition-colors cursor-pointer"
+                                      >
+                                        Limpiar
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="space-y-3">
+                                {folder.financings.map(f => {
+                                  const isPending = roundMoney(f.remainingAmount) > 0.009 && f.status !== 'completado';
+                                  const isSelected = selectedDebtIds.some(id => String(id) === String(f.id));
+                                  const itemsPreview = (f.items || []).slice(0, 3).map(it => `${it.quantity}x ${it.name}`).join(', ');
+                                  const extraItemsCount = Math.max(0, (f.items || []).length - 3);
+
+                                  return (
+                                    <div
+                                      key={f.id}
+                                      className={`bg-white p-5 rounded-2xl border-2 transition-all shadow-sm ${
+                                        isSelected && isPending
+                                          ? 'border-amber-400 ring-2 ring-amber-100'
+                                          : 'border-gray-100 hover:border-yellow-300'
+                                      }`}
+                                    >
+                                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                        <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                                          {isPending ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => toggleDebtSelection(f.id)}
+                                              className={`mt-1 p-1 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                                                isSelected ? 'text-amber-600 bg-amber-50' : 'text-gray-300 hover:text-amber-500'
+                                              }`}
+                                              title={isSelected ? 'Quitar del grupo' : 'Agrupar esta deuda'}
+                                            >
+                                              {isSelected ? <CheckSquare size={24} /> : <Square size={24} />}
+                                            </button>
+                                          ) : (
+                                            <div className="mt-1 p-1 text-green-500 shrink-0" title="Completado">
+                                              <CheckCircle2 size={24} />
+                                            </div>
+                                          )}
+
+                                          <div className="flex-1 min-w-0">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="font-black text-gray-800 text-base uppercase">
+                                                Contrato #{f.id.toString().slice(-6)}
+                                              </span>
+                                              <span className={`px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase ${
+                                                f.status === 'activo' ? 'bg-blue-100 text-blue-700' :
+                                                f.status === 'completado' ? 'bg-green-100 text-green-700' :
+                                                'bg-red-100 text-red-700'
+                                              }`}>
+                                                {f.status}
+                                              </span>
+                                              {isSelected && isPending && (
+                                                <span className="px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                                                  En Grupo
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] font-bold text-gray-400 mt-1">
+                                              Fecha: {new Date(f.startDate).toLocaleDateString()} • {f.installmentsCount} cuotas ({f.installmentsFrequency})
+                                            </div>
+                                            {itemsPreview && (
+                                              <div className="text-xs font-semibold text-gray-600 mt-1.5 truncate">
+                                                {itemsPreview}{extraItemsCount > 0 ? ` (+${extraItemsCount} más)` : ''}
+                                              </div>
+                                            )}
+                                            <div className="flex flex-wrap items-center gap-4 mt-2.5 text-xs">
+                                              <span className="font-bold text-gray-500">
+                                                Total: <strong className="text-gray-800">${f.totalAmount.toFixed(2)}</strong>
+                                              </span>
+                                              <span className="font-bold text-gray-500">
+                                                Abonado: <strong className="text-blue-600">${Math.max(0, f.totalAmount - f.remainingAmount).toFixed(2)}</strong>
+                                              </span>
+                                              <span className="font-bold text-gray-500">
+                                                Restante: <strong className={isPending ? 'text-red-600 text-sm' : 'text-green-600'}>${Math.max(0, f.remainingAmount).toFixed(2)}</strong>
+                                              </span>
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        <div className="flex sm:flex-col items-center sm:items-end gap-2 shrink-0">
+                                          <button
+                                            onClick={() => setViewingHistoryId(f.id)}
+                                            className="bg-gray-100 hover:bg-yellow-100 text-gray-600 hover:text-yellow-700 px-3 py-2 rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-colors cursor-pointer"
+                                          >
+                                            <History size={14} /> Historial
+                                          </button>
+                                          <button
+                                            onClick={() => setSelectedFinancingId(f.id)}
+                                            className="bg-yellow-100 hover:bg-yellow-200 text-yellow-800 px-3 py-2 rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-colors cursor-pointer"
+                                          >
+                                            Ver / Abono Individual <ArrowRight size={14} />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Historial Consolidado del Cliente */}
+                            <div className="bg-gray-50 rounded-3xl border-2 border-gray-100 p-5">
+                              <h4 className="text-xs font-black uppercase text-gray-500 tracking-widest mb-4 flex items-center gap-2">
+                                <History size={15} /> Historial Consolidado de Pagos ({allClientPayments.length})
+                              </h4>
+                              {allClientPayments.length > 0 ? (
+                                <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1 custom-scrollbar">
+                                  {allClientPayments.map((p, idx) => (
+                                    <div key={`${p.financingId}-${p.id || idx}`} className="bg-white p-3.5 rounded-2xl border border-gray-200 flex justify-between items-center gap-3">
+                                      <div className="flex items-center gap-3 min-w-0">
+                                        <div className="bg-green-100 p-2 rounded-xl text-green-600 shrink-0"><Check size={15} /></div>
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-black text-gray-800 truncate">{p.note}</div>
+                                          <div className="text-[10px] font-bold text-gray-400">
+                                            Contrato #{String(p.financingId).slice(-6)} • {new Date(p.date).toLocaleString()} {p.method ? `• ${p.method.toUpperCase()}` : ''}
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div className="text-sm font-black text-green-600 shrink-0">+ ${p.amount.toFixed(2)}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-center py-6 text-xs font-bold text-gray-400 italic">No se han registrado abonos para este cliente aún.</p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Columna Derecha: Panel de Pago Agrupado y Saldo Total */}
+                          <div className="lg:col-span-1">
+                            <div className="bg-yellow-50 rounded-[2.5rem] p-6 sm:p-7 border-4 border-yellow-400 shadow-2xl space-y-5 sticky top-2">
+                              <div className="text-center">
+                                <div className="w-14 h-14 bg-amber-500 rounded-2xl flex items-center justify-center text-white mx-auto mb-3 shadow-lg">
+                                  <Layers size={28} />
+                                </div>
+                                <h3 className="text-xl sm:text-2xl font-black text-yellow-800 uppercase italic tracking-tight">
+                                  Deuda Agrupada
+                                </h3>
+                                <p className="text-[11px] font-bold text-yellow-700 uppercase tracking-wider mt-0.5">
+                                  {folder.pendingFinancings.length === 0
+                                    ? 'Todas las cuentas saldadas'
+                                    : `${selectedTargets.length} de ${folder.pendingFinancings.length} deuda(s) agrupadas`}
+                                </p>
+                              </div>
+
+                              {folder.pendingFinancings.length > 0 ? (
+                                <>
+                                  <div className="bg-white rounded-2xl p-4 border-2 border-yellow-200 text-center">
+                                    <span className="text-[10px] font-black uppercase text-gray-400 block">Total a Pagar (Grupo)</span>
+                                    <span className="text-3xl font-black text-red-600">${totalGroupedDebt.toFixed(2)}</span>
+                                    {selectedTargets.length < folder.pendingFinancings.length && (
+                                      <button
+                                        onClick={() => setSelectedDebtIds(folder.pendingFinancings.map(f => f.id))}
+                                        className="mt-2 text-[10px] font-black uppercase text-amber-700 hover:text-amber-900 underline block mx-auto cursor-pointer"
+                                      >
+                                        Incluir todas las pendientes (${folder.totalRemaining.toFixed(2)})
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {selectedTargets.length > 0 && (
+                                    <div className="bg-white/80 rounded-2xl p-3 border border-yellow-200 space-y-1.5 max-h-[130px] overflow-y-auto custom-scrollbar">
+                                      <span className="text-[9px] font-black uppercase text-yellow-800 tracking-widest block">
+                                        Orden de aplicación (más antigua primero):
+                                      </span>
+                                      {selectedTargets.map(t => (
+                                        <div key={t.id} className="flex justify-between items-center text-[11px] font-bold text-gray-700">
+                                          <span>Contrato #{t.id.toString().slice(-6)}</span>
+                                          <span className="font-black text-red-600">${t.remainingAmount.toFixed(2)}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div className="space-y-3">
+                                    <div className="space-y-1">
+                                      <div className="flex justify-between items-center">
+                                        <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Monto a Abonar</label>
+                                        {totalGroupedDebt > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setGroupedAbonoAmount(totalGroupedDebt.toFixed(2))}
+                                            className="text-[10px] font-black uppercase text-amber-700 hover:text-amber-900 underline cursor-pointer"
+                                          >
+                                            Llenar Total (${totalGroupedDebt.toFixed(2)})
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="relative">
+                                        <span className="absolute left-4 top-1/2 -translate-y-1/2 text-2xl font-black text-yellow-700">$</span>
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          value={groupedAbonoAmount}
+                                          onChange={(e) => setGroupedAbonoAmount(e.target.value)}
+                                          placeholder="0.00"
+                                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-3.5 pl-10 text-2xl font-black text-yellow-800 outline-none focus:border-yellow-500 transition-all"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <div className="space-y-1">
+                                      <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Nota (Opcional)</label>
+                                      <input
+                                        type="text"
+                                        value={groupedAbonoNote}
+                                        onChange={(e) => setGroupedAbonoNote(e.target.value)}
+                                        placeholder="Ej: Abono a cuenta agrupada"
+                                        className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-3 font-bold text-sm text-gray-700 outline-none focus:border-yellow-500 transition-all"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <label className="text-[10px] font-black uppercase text-yellow-800 tracking-widest">Método de Pago</label>
+                                      <div className="grid grid-cols-3 gap-2">
+                                        {[
+                                          { id: 'efectivo', icon: DollarSign, label: 'Efectivo' },
+                                          { id: 'tarjeta', icon: CreditCard, label: 'Tarjeta' },
+                                          { id: 'transferencia', icon: ArrowRightLeft, label: 'Transf.' },
+                                        ].map((m) => (
+                                          <button
+                                            key={m.id}
+                                            type="button"
+                                            onClick={() => setAbonoMethod(m.id)}
+                                            className={`flex flex-col items-center justify-center p-2.5 rounded-xl border-2 transition-all cursor-pointer ${
+                                              abonoMethod === m.id
+                                                ? 'bg-yellow-100 border-yellow-500 text-yellow-800 shadow-inner'
+                                                : 'bg-white border-yellow-100 text-yellow-500 hover:border-yellow-200'
+                                            }`}
+                                          >
+                                            <m.icon size={16} />
+                                            <span className="text-[8px] font-black uppercase mt-1">{m.label}</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-3 pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={selectedTargets.length === 0}
+                                      onClick={() => handleGroupedAbono(folder)}
+                                      className="w-full bg-yellow-600 hover:bg-yellow-700 disabled:opacity-40 disabled:cursor-not-allowed text-white py-4 rounded-2xl font-black text-base uppercase tracking-wider shadow-[0_6px_0_0_rgba(180,83,9,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                                    >
+                                      <Plus size={20} /> Abonar a Deuda Agrupada
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={selectedTargets.length === 0 || totalGroupedDebt <= 0.009}
+                                      onClick={() => handleSettleGroupedDebts(folder)}
+                                      className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed text-white py-3.5 rounded-2xl font-black text-sm uppercase tracking-wider shadow-[0_4px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                                    >
+                                      <CheckCircle2 size={18} /> Saldar Seleccionadas (${totalGroupedDebt.toFixed(2)})
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="bg-green-50 border-2 border-green-200 rounded-2xl p-6 text-center space-y-2">
+                                  <CheckCircle2 size={44} className="text-green-600 mx-auto" />
+                                  <p className="font-black text-green-700 uppercase text-sm">¡Cliente al Día!</p>
+                                  <p className="text-xs font-bold text-green-600">
+                                    Todos los financiamientos de {folder.customerName} han sido saldados.
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="flex-1 flex flex-col min-h-0">
+                    <div className="flex flex-col lg:flex-row gap-8 flex-1 min-h-0">
+                      {/* Lado Izquierdo: Carpetas de Clientes / Listado de Contratos */}
+                      <div className="flex-1 flex flex-col min-h-0">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-6">
+                          <div className="bg-blue-50 p-5 rounded-3xl border-2 border-blue-100 flex items-center gap-4">
+                              <div className="p-3.5 bg-blue-100 rounded-2xl text-blue-600"><ClipboardList size={28} /></div>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-blue-400">Contratos Activos</span>
+                                <div className="text-2xl sm:text-3xl font-black text-blue-700">{financingsList.filter(f => f.status === 'activo').length}</div>
+                              </div>
+                          </div>
+                          <div className="bg-red-50 p-5 rounded-3xl border-2 border-red-100 flex items-center gap-4">
+                              <div className="p-3.5 bg-red-100 rounded-2xl text-red-600"><AlertTriangle size={28} /></div>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-red-400">En Atraso</span>
+                                <div className="text-2xl sm:text-3xl font-black text-red-700">{financingsList.filter(f => f.status === 'atrasado').length}</div>
+                              </div>
+                          </div>
+                          <div className="bg-green-50 p-5 rounded-3xl border-2 border-green-100 flex items-center gap-4">
+                              <div className="p-3.5 bg-green-100 rounded-2xl text-green-600"><CheckCircle2 size={28} /></div>
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-green-400">Completados</span>
+                                <div className="text-2xl sm:text-3xl font-black text-green-700">{financingsList.filter(f => f.status === 'completado').length}</div>
+                              </div>
+                          </div>
+                        </div>
+
+                        <div className="flex-1 bg-gray-50 rounded-3xl border-2 border-gray-100 overflow-hidden flex flex-col min-h-0">
+                          <div className="bg-white p-4 border-b-2 border-gray-100 flex flex-col gap-4">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex bg-amber-50 p-1 rounded-xl border border-amber-200 gap-1">
+                                <button
+                                  onClick={() => setFinancingViewMode('folders')}
+                                  className={`px-4 py-2 rounded-lg text-xs font-black uppercase flex items-center gap-2 transition-all cursor-pointer ${
+                                    financingViewMode === 'folders'
+                                      ? 'bg-amber-500 text-white shadow-sm'
+                                      : 'text-amber-700 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <FolderOpen size={15} /> Carpetas por Cliente ({clientFinancingFolders.length})
+                                </button>
+                                <button
+                                  onClick={() => setFinancingViewMode('contracts')}
+                                  className={`px-4 py-2 rounded-lg text-xs font-black uppercase flex items-center gap-2 transition-all cursor-pointer ${
+                                    financingViewMode === 'contracts'
+                                      ? 'bg-amber-500 text-white shadow-sm'
+                                      : 'text-amber-700 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <Layers size={15} /> Todos los Contratos ({financingsList.length})
+                                </button>
+                              </div>
+
+                              <div className="flex bg-gray-100 p-1 rounded-xl gap-1 overflow-x-auto">
+                                {(['todos', 'activo', 'atrasado', 'completado'] as const).map((status) => (
+                                  <button
+                                    key={status}
+                                    onClick={() => setFinancingStatusFilter(status)}
+                                    className={`px-3.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-tighter transition-all whitespace-nowrap cursor-pointer ${
+                                      financingStatusFilter === status 
+                                        ? 'bg-white text-yellow-600 shadow-sm' 
+                                        : 'text-gray-400 hover:text-gray-600'
+                                    }`}
+                                  >
+                                    {status}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="w-full sm:w-2/3">
+                              <CustomerSearchSelect 
+                                customers={customersList}
+                                value={financingCustomerFilter}
+                                onChange={setFinancingCustomerFilter}
+                                placeholder="Buscar o filtrar carpeta de cliente..."
+                                colorScheme="yellow"
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
+                            {financingViewMode === 'folders' ? (
+                              (() => {
+                                const filteredFolders = clientFinancingFolders.filter(folder => {
+                                  const matchesCustomer = financingCustomerFilter === null ||
+                                    (folder.customerId !== null && String(folder.customerId) === String(financingCustomerFilter));
+                                  const matchesStatus = financingStatusFilter === 'todos' ||
+                                    folder.folderStatus === financingStatusFilter ||
+                                    folder.financings.some(f => f.status === financingStatusFilter);
+                                  return matchesCustomer && matchesStatus;
+                                });
+
+                                return filteredFolders.length > 0 ? (
+                                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                    {filteredFolders.map(folder => (
+                                      <div
+                                        key={folder.folderKey}
+                                        className="relative pt-2"
+                                      >
+                                        {/* Pestaña visual de carpeta */}
+                                        <div className={`ml-5 w-28 h-2.5 rounded-t-xl ${
+                                          folder.folderStatus === 'atrasado' ? 'bg-red-400' :
+                                          folder.folderStatus === 'activo' ? 'bg-amber-400' :
+                                          'bg-green-400'
+                                        }`} />
+                                        <div
+                                          onClick={() => openClientFolder(folder.folderKey)}
+                                          className="bg-white p-5 rounded-2xl border-2 border-gray-200 hover:border-amber-400 transition-all shadow-sm hover:shadow-md cursor-pointer flex flex-col justify-between gap-4"
+                                        >
+                                          <div className="flex items-start justify-between gap-3">
+                                            <div className="flex items-center gap-3.5 min-w-0">
+                                              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm ${
+                                                folder.folderStatus === 'atrasado' ? 'bg-red-500' :
+                                                folder.folderStatus === 'activo' ? 'bg-amber-500' :
+                                                'bg-green-500'
+                                              }`}>
+                                                <Folder size={24} />
+                                              </div>
+                                              <div className="min-w-0">
+                                                <h4 className="text-lg font-black text-gray-800 uppercase italic tracking-tight truncate">
+                                                  {folder.customerName}
+                                                </h4>
+                                                <div className="text-[11px] font-bold text-gray-400 flex flex-wrap items-center gap-2">
+                                                  <span>{folder.financings.length} financiamiento(s)</span>
+                                                  {folder.customer?.phone && <span>• {folder.customer.phone}</span>}
+                                                </div>
+                                              </div>
+                                            </div>
+                                            <span className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                                              folder.folderStatus === 'atrasado' ? 'bg-red-100 text-red-700' :
+                                              folder.folderStatus === 'activo' ? 'bg-amber-100 text-amber-800' :
+                                              'bg-green-100 text-green-700'
+                                            }`}>
+                                              {folder.folderStatus === 'completado' ? 'Saldado' : `${folder.pendingFinancings.length} Pend.`}
+                                            </span>
+                                          </div>
+
+                                          <div className="grid grid-cols-3 gap-2 bg-gray-50 rounded-xl p-3 border border-gray-100 text-center">
+                                            <div>
+                                              <span className="text-[9px] font-black uppercase text-gray-400 block">Financiado</span>
+                                              <span className="text-xs font-black text-gray-700">${folder.totalFinanced.toFixed(2)}</span>
+                                            </div>
+                                            <div>
+                                              <span className="text-[9px] font-black uppercase text-blue-400 block">Abonado</span>
+                                              <span className="text-xs font-black text-blue-600">${folder.totalPaid.toFixed(2)}</span>
+                                            </div>
+                                            <div>
+                                              <span className="text-[9px] font-black uppercase text-red-400 block">Por Cobrar</span>
+                                              <span className={`text-sm font-black ${folder.totalRemaining > 0.009 ? 'text-red-600' : 'text-green-600'}`}>
+                                                ${folder.totalRemaining.toFixed(2)}
+                                              </span>
+                                            </div>
+                                          </div>
+
+                                          <div className="flex items-center justify-between gap-2 pt-1">
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openClientFolder(folder.folderKey);
+                                              }}
+                                              className="flex-1 bg-amber-500 hover:bg-amber-600 text-white py-2.5 px-3 rounded-xl font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                            >
+                                              <FolderOpen size={15} />
+                                              {folder.pendingFinancings.length > 1 ? 'Abrir Carpeta / Agrupar' : 'Abrir Carpeta'}
+                                            </button>
+                                            {folder.totalRemaining > 0.009 && folder.customer?.phone && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  const message = `Hola ${folder.customerName}, le saludamos de Y.G Facturación. Tiene ${folder.pendingFinancings.length} financiamiento(s) pendiente(s) por un saldo total de *$${folder.totalRemaining.toFixed(2)}*. Favor pasar por caja. ¡Gracias!`;
+                                                  const phone = folder.customer!.phone.replace(/\D/g, '');
+                                                  window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank');
+                                                }}
+                                                className="bg-green-500 hover:bg-green-600 text-white p-2.5 rounded-xl transition-colors cursor-pointer"
+                                                title="Enviar recordatorio agrupado por WhatsApp"
+                                              >
+                                                <MessageCircle size={16} />
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="py-20 text-center opacity-25">
+                                    <Folder size={72} className="mx-auto mb-4" />
+                                    <p className="text-xl font-black uppercase whitespace-pre-line">
+                                      {financingStatusFilter === 'todos'
+                                        ? 'No hay carpetas de clientes registradas'
+                                        : `No hay carpetas con estado\n"${financingStatusFilter.toUpperCase()}"`}
+                                    </p>
+                                  </div>
+                                );
+                              })()
+                            ) : (
+                              <div className="grid grid-cols-1 gap-4">
+                                {financingsList.filter(f => 
+                                  (financingStatusFilter === 'todos' || f.status === financingStatusFilter) &&
+                                  (financingCustomerFilter === null || String(f.customerId) === String(financingCustomerFilter))
+                                ).length > 0 ? (
+                                  financingsList
+                                    .filter(f => 
+                                      (financingStatusFilter === 'todos' || f.status === financingStatusFilter) &&
+                                      (financingCustomerFilter === null || String(f.customerId) === String(financingCustomerFilter))
+                                    )
+                                    .map(f => (
+                                      <div 
+                                        key={f.id}
+                                        className="bg-white p-5 rounded-2xl border-2 border-gray-100 hover:border-yellow-400 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 group shadow-sm"
+                                      >
+                                        <div className="flex items-center gap-4">
+                                          <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white font-black text-xl shrink-0 ${
+                                            f.status === 'activo' ? 'bg-blue-500' : f.status === 'completado' ? 'bg-green-500' : 'bg-red-500'
+                                          }`}>
+                                            {f.customerName.charAt(0)}
+                                          </div>
+                                          <div className="text-left">
+                                            <h4 className="text-lg font-black text-gray-800 uppercase italic tracking-tighter">{f.customerName}</h4>
+                                            <div className="flex flex-wrap items-center gap-3 mt-1 text-xs">
+                                              <span className="font-bold text-gray-400">#{f.id.toString().slice(-6)}</span>
+                                              <span className="font-bold text-gray-400">Monto: <span className="text-gray-600">${f.totalAmount.toFixed(2)}</span></span>
+                                              <span className="font-bold text-gray-400">Restante: <span className="text-red-500 font-black">${f.remainingAmount.toFixed(2)}</span></span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-wrap items-center justify-end gap-2">
+                                          <button
+                                            onClick={() => openClientFolder(getFinancingFolderKey(f))}
+                                            className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-2 rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-all cursor-pointer"
+                                          >
+                                            <FolderOpen size={14} /> Carpeta
+                                          </button>
+                                          <button 
+                                            onClick={() => setViewingHistoryId(f.id)}
+                                            className="bg-gray-100 hover:bg-yellow-100 text-gray-500 hover:text-yellow-600 px-3 py-2 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                                            title="Ver Historial de Pagos"
+                                          >
+                                            <History size={14} />
+                                            <span className="text-[10px] font-black uppercase">Historial</span>
+                                          </button>
+                                          <span className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase ${
+                                            f.status === 'activo' ? 'bg-blue-100 text-blue-600' : f.status === 'completado' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'
+                                          }`}>
+                                            {f.status}
+                                          </span>
+                                          <button 
+                                            onClick={() => setSelectedFinancingId(f.id)}
+                                            className="bg-yellow-500 hover:bg-yellow-600 text-white px-3 py-2 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-colors cursor-pointer"
+                                          >
+                                            Detalles <ArrowRight size={14} />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))
+                                ) : (
+                                  <div className="py-20 text-center opacity-20">
+                                    <CreditCard size={80} className="mx-auto mb-4" />
+                                    <p className="text-2xl font-black uppercase whitespace-pre-line">
+                                      {financingStatusFilter === 'todos' 
+                                        ? 'No hay financiamientos registrados' 
+                                        : `No hay cuentas con estado\n"${financingStatusFilter.toUpperCase()}"`}
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Lado Derecho: Recordatorios Automáticos */}
+                      <div className="w-full lg:w-[360px] flex flex-col gap-6">
+                        <div className="bg-yellow-50 rounded-3xl border-4 border-yellow-400 p-6 shadow-xl flex-1 flex flex-col overflow-hidden">
+                           <div className="flex items-center gap-3 mb-6">
+                              <div className="p-3 bg-yellow-400 rounded-2xl text-white shadow-lg">
+                                <Bell size={24} />
+                              </div>
+                              <div>
+                                <h3 className="font-black text-yellow-800 text-lg uppercase italic tracking-tighter">Recordatorios</h3>
+                                <p className="text-[10px] font-bold text-yellow-600 uppercase tracking-widest">Sugeridos para hoy</p>
+                              </div>
+                           </div>
+
+                           <div className="flex-1 overflow-y-auto space-y-4 pr-2 custom-scrollbar">
+                              {pendingReminders.length > 0 ? (
+                                pendingReminders.map(f => (
+                                  <div key={f.id} className="bg-white rounded-2xl p-4 border-2 border-yellow-200 shadow-sm hover:border-yellow-500 transition-all space-y-3">
+                                    <div className="flex items-center gap-3">
+                                      <div className="w-10 h-10 bg-yellow-100 rounded-xl flex items-center justify-center text-yellow-700 font-black">
+                                        {f.customerName.charAt(0)}
+                                      </div>
+                                      <div className="flex-1 min-w-0">
+                                        <h4 className="font-black text-gray-800 uppercase text-xs truncate italic">{f.customerName}</h4>
+                                        <p className="text-[10px] font-bold text-red-500">Saldo: ${f.remainingAmount.toFixed(2)}</p>
+                                      </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                      <button
+                                        onClick={() => openClientFolder(getFinancingFolderKey(f))}
+                                        className="flex-1 bg-amber-100 hover:bg-amber-200 text-amber-800 py-2 rounded-xl font-black text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 transition-all cursor-pointer"
+                                      >
+                                        <FolderOpen size={13} /> Carpeta
+                                      </button>
+                                      <button 
+                                        onClick={() => {
+                                          const customer = customersList.find(c => String(c.id) === String(f.customerId));
+                                          if (!customer?.phone) {
+                                            showMessage('El cliente no tiene teléfono', 'error');
+                                            return;
+                                          }
+                                          const installmentAmount = f.installmentsCount > 0 ? (f.totalAmount - f.downPayment) / f.installmentsCount : f.remainingAmount;
+                                          const message = `Hola ${f.customerName}, le saludamos de Y.G Facturación. Le recordamos que tiene un pago pendiente por su financiamiento.\n\n*Saldo:* $${f.remainingAmount.toFixed(2)}\n*Cuota:* $${installmentAmount.toFixed(2)}\n\nFavor pasar por caja. ¡Gracias!`;
+                                          const phone = customer.phone.replace(/\D/g, '');
+                                          window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank');
+                                        }}
+                                        className="flex-1 bg-green-500 hover:bg-green-600 text-white py-2 rounded-xl font-black text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 transition-all shadow-md active:scale-95 cursor-pointer"
+                                      >
+                                        <MessageCircle size={13} /> WhatsApp
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="py-12 text-center text-gray-400 font-bold opacity-50 flex flex-col items-center gap-3">
+                                   <CheckCircle size={48} />
+                                   <p className="text-xs uppercase tracking-widest">Al día. No hay recordatorios pendientes.</p>
+                                </div>
+                              )}
+                           </div>
+                           
+                           {pendingReminders.length > 0 && (
+                             <div className="mt-6 pt-4 border-t-2 border-yellow-200">
+                                <p className="text-[9px] font-bold text-yellow-700 text-center uppercase tracking-widest leading-tight">
+                                  La "Inteligencia de Cobro" detecta clientes que no han abonado en su frecuencia pactada.
+                                </p>
+                             </div>
+                           )}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>

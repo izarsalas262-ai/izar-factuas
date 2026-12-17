@@ -85,6 +85,26 @@
         "cashier": { "type": "string" }
       },
       "required": ["amount", "reason", "date"]
+    },
+    "Financing": {
+      "title": "Financing",
+      "description": "Customer financing contracts and payment history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "downPayment": { "type": "number" },
+        "installmentsCount": { "type": "number" },
+        "installmentsFrequency": { "type": "string", "enum": ["semanal", "quincenal", "mensual"] },
+        "startDate": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["activo", "completado", "atrasado"] },
+        "payments": { "type": "array" },
+        "items": { "type": "array" }
+      },
+      "required": ["customerName", "totalAmount", "remainingAmount", "status"]
     }
   },
   "firestore": {
@@ -120,6 +140,10 @@
     "businesses/{businessId}/cashouts": {
       "schema": "CashOut",
       "description": "Cash expenditure records"
+    },
+    "businesses/{businessId}/financings": {
+      "schema": "Financing",
+      "description": "Customer financing contracts for a specific business"
     }
   }
 }
