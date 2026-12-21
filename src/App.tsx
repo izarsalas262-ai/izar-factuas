@@ -375,6 +375,9 @@ interface CartItem {
   costPrice: number;
   quantity: number;
   cartItemId?: string;
+  isPromo?: boolean;
+  promoId?: number;
+  promoProducts?: Array<{ id: number | string; name: string; quantity: number }>;
 }
 
 interface Product {
@@ -420,6 +423,9 @@ interface Promotion {
   startDate: string;
   endDate: string;
   active: boolean;
+  price?: number;
+  costPrice?: number;
+  productIds?: Array<number | string>;
 }
 
 interface Customer {
@@ -2623,11 +2629,16 @@ export default function App() {
   const [promoForm, setPromoForm] = useState({
     title: '',
     description: '',
+    price: '' as string | number,
+    costPrice: '' as string | number,
+    productIds: [] as Array<number | string>,
     image: null as string | null,
     startDate: new Date().toISOString().split('T')[0],
     endDate: new Date().toISOString().split('T')[0],
     active: true
   });
+  const [promoProductSearch, setPromoProductSearch] = useState('');
+  const [editingPromoId, setEditingPromoId] = useState<number | null>(null);
 
   const [customerForm, setCustomerForm] = useState({
     name: '',
@@ -2992,8 +3003,62 @@ export default function App() {
     return (p.department || p.category || 'Sin Departamento').toString().trim() || 'Sin Departamento';
   };
 
+  const getPromoStatus = (promo: Promotion): 'activa' | 'programada' | 'vencida' | 'pausada' => {
+    if (!promo.active) return 'pausada';
+    const today = new Date().toISOString().split('T')[0];
+    if (promo.startDate && promo.startDate > today) return 'programada';
+    if (promo.endDate && promo.endDate < today) return 'vencida';
+    return 'activa';
+  };
+
+  const promoToPosItem = (promo: Promotion) => {
+    const linkedIds = Array.isArray(promo.productIds) ? promo.productIds : [];
+    const linkedProducts = linkedIds
+      .map(id => productsList.find(p => String(p.id) === String(id)))
+      .filter(Boolean);
+    const regularPrice = linkedProducts.reduce((sum, p: any) => sum + Number(p.sellPrice ?? p.price ?? 0), 0);
+    const computedCost = linkedProducts.reduce((sum, p: any) => sum + Number(p.costPrice ?? 0), 0);
+    const promoPrice = Number(promo.price !== undefined ? promo.price : (regularPrice || 0));
+    const promoCost = Number(promo.costPrice !== undefined && promo.costPrice !== null ? promo.costPrice : computedCost);
+    return {
+      id: `promo-${promo.id}`,
+      promoId: promo.id,
+      isPromo: true,
+      name: `PROMO: ${promo.title}`,
+      description: promo.description || promo.title,
+      title: promo.title,
+      price: promoPrice,
+      sellPrice: promoPrice,
+      costPrice: promoCost,
+      regularPrice,
+      image: promo.image || (linkedProducts[0]?.image ?? null),
+      department: 'Promociones',
+      category: 'Promociones',
+      stock: 999,
+      minStock: 0,
+      useInventory: false,
+      barcode: `PROMO-${promo.id.toString().slice(-4)}`,
+      startDate: promo.startDate,
+      endDate: promo.endDate,
+      promoProducts: linkedProducts.map((p: any) => ({
+        id: p.id,
+        name: p.name || p.description || 'Producto',
+        quantity: 1
+      }))
+    };
+  };
+
+  const activePromotionsForSale = useMemo(() => {
+    return promotionsList
+      .filter(p => getPromoStatus(p) === 'activa')
+      .map(p => promoToPosItem(p));
+  }, [promotionsList, productsList]);
+
   const availableDepartments = useMemo(() => {
     const deptSet = new Set<string>();
+    if (activePromotionsForSale.length > 0) {
+      deptSet.add('Promociones');
+    }
     departments.forEach(d => {
       if (d && d.trim()) deptSet.add(d.trim());
     });
@@ -3003,26 +3068,46 @@ export default function App() {
     });
     if (deptSet.size === 0) deptSet.add('Sin Departamento');
     return ['Todos', ...Array.from(deptSet)];
-  }, [departments, productsList]);
+  }, [departments, productsList, activePromotionsForSale]);
 
   const filteredProducts = useMemo(() => {
     const lowerTerm = searchTerm.toLowerCase().trim();
-    let list = productsList;
+    const rawTerm = searchTerm.trim();
+    if (selectedDeptFilter === 'Promociones') {
+      if (!lowerTerm) return activePromotionsForSale;
+      return activePromotionsForSale.filter(p =>
+        p.title.toLowerCase().includes(lowerTerm) ||
+        p.name.toLowerCase().includes(lowerTerm) ||
+        (p.description && p.description.toLowerCase().includes(lowerTerm)) ||
+        (p.barcode && p.barcode.toLowerCase().includes(lowerTerm))
+      );
+    }
+
+    let list: any[] = productsList;
     if (lowerTerm) {
       list = list.filter(p => 
         (p.name && p.name.toLowerCase().includes(lowerTerm)) ||
         (p.description && p.description.toLowerCase().includes(lowerTerm)) ||
         (p.category && p.category.toLowerCase().includes(lowerTerm)) ||
         (p.department && p.department.toLowerCase().includes(lowerTerm)) ||
-        (p.barcode && p.barcode.toString().includes(searchTerm.trim())) ||
-        (p.id && p.id.toString().includes(searchTerm.trim()))
+        (p.barcode && p.barcode.toString().includes(rawTerm)) ||
+        (p.id && p.id.toString().includes(rawTerm))
       );
+      if (selectedDeptFilter === 'Todos') {
+        const matchingPromos = activePromotionsForSale.filter(p =>
+          p.title.toLowerCase().includes(lowerTerm) ||
+          p.name.toLowerCase().includes(lowerTerm) ||
+          (p.description && p.description.toLowerCase().includes(lowerTerm)) ||
+          (p.barcode && p.barcode.toLowerCase().includes(lowerTerm))
+        );
+        list = [...matchingPromos, ...list];
+      }
     }
     if (selectedDeptFilter !== 'Todos') {
       list = list.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
     }
     return list;
-  }, [searchTerm, productsList, selectedDeptFilter]);
+  }, [searchTerm, productsList, selectedDeptFilter, activePromotionsForSale]);
 
   const filteredSalesHistory = useMemo(() => {
     return salesHistory.filter(sale => {
@@ -3070,15 +3155,25 @@ export default function App() {
       return;
     }
 
+    if (product.isPromo && Number(product.price || 0) <= 0) {
+      showMessage('Asigna un precio a esta promoción en Productos → Promociones para facturarla.', 'error');
+      return;
+    }
+
     setCart(prev => {
       const newCartItemId = `${product.id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       return [...prev, { 
         id: product.id, 
         cartItemId: newCartItemId,
-        name: product.description || product.name, 
-        price: product.sellPrice || product.price, 
-        costPrice: product.costPrice || 0,
-        quantity: 1 
+        name: product.isPromo ? product.name : (product.description || product.name), 
+        price: Number(product.sellPrice ?? product.price ?? 0), 
+        costPrice: Number(product.costPrice || 0),
+        quantity: 1,
+        ...(product.isPromo ? {
+          isPromo: true,
+          promoId: product.promoId,
+          promoProducts: Array.isArray(product.promoProducts) ? product.promoProducts : []
+        } : {})
       }];
     });
   };
@@ -3577,8 +3672,13 @@ export default function App() {
         const updatedProductsToSync: any[] = [];
         setProductsList(prev => prev.map(p => {
           const restoredQty = sale.items.reduce((sum: number, saleItem: any) => {
-            const matches = String(p.id) === String(saleItem.id) || (saleItem.barcode && p.barcode && String(p.barcode) === String(saleItem.barcode));
-            return matches ? sum + Number(saleItem.quantity || 0) : sum;
+            const directMatch = String(p.id) === String(saleItem.id) || (saleItem.barcode && p.barcode && String(p.barcode) === String(saleItem.barcode));
+            let qty = directMatch ? Number(saleItem.quantity || 0) : 0;
+            if (Array.isArray(saleItem.promoProducts)) {
+              const linked = saleItem.promoProducts.find((lp: any) => String(lp.id) === String(p.id));
+              if (linked) qty += Number(linked.quantity || 1) * Number(saleItem.quantity || 0);
+            }
+            return sum + qty;
           }, 0);
           if (restoredQty > 0 && p.useInventory) {
             const nextStock = Number(p.currentStock ?? p.stock ?? 0) + restoredQty;
@@ -3612,19 +3712,23 @@ export default function App() {
     setConfirmDialog({
       text: `¿Deseas procesar la devolución de ${returnQty} unidades de "${item.name}"?`,
       onConfirm: () => {
-        // 1. Restaurar stock del item devuelto y sincronizar con la nube
-        let returnedUpdatedProduct: any = null;
+        // 1. Restaurar stock del item devuelto (o productos incluidos en promoción) y sincronizar con la nube
+        const returnedUpdatedProducts: any[] = [];
         setProductsList(prev => prev.map(p => {
           const matches = String(p.id) === String(item.id) || (item.barcode && p.barcode && String(p.barcode) === String(item.barcode));
-          if (matches && p.useInventory) {
-            const nextStock = Number(p.currentStock ?? p.stock ?? 0) + returnQty;
+          const linkedPromo = Array.isArray((item as any).promoProducts)
+            ? (item as any).promoProducts.find((lp: any) => String(lp.id) === String(p.id))
+            : null;
+          const addQty = (matches ? returnQty : 0) + (linkedPromo ? Number(linkedPromo.quantity || 1) * returnQty : 0);
+          if (addQty > 0 && p.useInventory) {
+            const nextStock = Number(p.currentStock ?? p.stock ?? 0) + addQty;
             const updatedProd = { ...p, currentStock: nextStock, stock: nextStock };
-            returnedUpdatedProduct = updatedProd;
+            returnedUpdatedProducts.push(updatedProd);
             return updatedProd;
           }
           return p;
         }));
-        if (returnedUpdatedProduct) cloudSync.saveProduct(returnedUpdatedProduct);
+        returnedUpdatedProducts.forEach(up => cloudSync.saveProduct(up));
 
         // 2. Actualizar venta (opcionalmente marcar como devuelta)
         const updatedSale = { ...sale, status: 'devuelta' as const };
@@ -3756,7 +3860,14 @@ export default function App() {
     // Update inventory if enabled and sync to cloud
     const updatedAfterSale: any[] = [];
     setProductsList(prev => prev.map(p => {
-      const totalCartQty = cart.reduce((sum, item) => String(item.id) === String(p.id) ? sum + item.quantity : sum, 0);
+      const totalCartQty = cart.reduce((sum, item) => {
+        let qty = String(item.id) === String(p.id) ? item.quantity : 0;
+        if (Array.isArray(item.promoProducts)) {
+          const linked = item.promoProducts.find(lp => String(lp.id) === String(p.id));
+          if (linked) qty += Number(linked.quantity || 1) * item.quantity;
+        }
+        return sum + qty;
+      }, 0);
       if (totalCartQty > 0 && p.useInventory !== false) {
         const nextStock = Math.max(0, Number(p.stock ?? p.currentStock ?? 0) - totalCartQty);
         const updatedProd = { ...p, stock: nextStock, currentStock: nextStock };
@@ -7369,12 +7480,19 @@ export default function App() {
                                   )}
                                 </div>
                                 <div className="flex-1 min-w-0">
-                                  <div className="flex justify-between items-start">
-                                    <p className="font-black text-gray-800 uppercase text-xs truncate">{product.name}</p>
-                                    <p className="font-black text-green-600 ml-2">${(Number(product.price) || 0).toFixed(2)}</p>
+                                  <div className="flex justify-between items-start gap-2">
+                                    <p className="font-black text-gray-800 uppercase text-xs truncate flex items-center gap-1.5">
+                                      {product.isPromo && (
+                                        <span className="bg-orange-500 text-white text-[8px] font-black px-1.5 py-0.5 rounded uppercase shrink-0">PROMO</span>
+                                      )}
+                                      <span className="truncate">{product.isPromo ? product.title : product.name}</span>
+                                    </p>
+                                    <p className={`font-black ml-2 shrink-0 ${product.isPromo ? 'text-orange-600' : 'text-green-600'}`}>
+                                      ${(Number(product.price) || 0).toFixed(2)}
+                                    </p>
                                   </div>
                                   <div className="flex justify-between items-center text-[10px] font-bold text-gray-400 uppercase tracking-tighter">
-                                    <span>{t.stock}: {product.stock}</span>
+                                    <span>{product.isPromo ? (product.endDate ? `Vence: ${product.endDate}` : 'Oferta Activa') : `${t.stock}: ${product.stock}`}</span>
                                     <span>{product.barcode || product.id}</span>
                                   </div>
                                 </div>
@@ -7442,9 +7560,12 @@ export default function App() {
                     </div>
                     {availableDepartments.map(dept => {
                       const isSelected = selectedDeptFilter.toLowerCase().trim() === dept.toLowerCase().trim();
+                      const isPromoDept = dept === 'Promociones';
                       const count = dept === 'Todos'
-                        ? productsList.length
-                        : productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim()).length;
+                        ? productsList.length + activePromotionsForSale.length
+                        : isPromoDept
+                          ? activePromotionsForSale.length
+                          : productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim()).length;
                       const deptLabel = dept === 'Todos' ? t.allFilter : dept;
                       return (
                         <button
@@ -7452,13 +7573,14 @@ export default function App() {
                           onClick={() => setSelectedDeptFilter(dept)}
                           className={`px-3.5 py-2 rounded-xl font-black text-[11px] tracking-tight whitespace-nowrap transition-all uppercase flex items-center gap-2 shrink-0 ${
                             isSelected 
-                              ? 'bg-red-600 text-white shadow-md shadow-red-200 border-2 border-red-600 scale-[1.02]' 
-                              : 'bg-white text-gray-700 hover:bg-yellow-50 hover:text-red-700 border-2 border-gray-100 hover:border-yellow-300'
+                              ? (isPromoDept ? 'bg-orange-500 text-white shadow-md shadow-orange-200 border-2 border-orange-500 scale-[1.02]' : 'bg-red-600 text-white shadow-md shadow-red-200 border-2 border-red-600 scale-[1.02]')
+                              : (isPromoDept ? 'bg-orange-50 text-orange-700 hover:bg-orange-100 border-2 border-orange-300' : 'bg-white text-gray-700 hover:bg-yellow-50 hover:text-red-700 border-2 border-gray-100 hover:border-yellow-300')
                           }`}
                         >
+                          {isPromoDept && <Star size={12} className="shrink-0" />}
                           <span>{deptLabel}</span>
                           <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
-                            isSelected ? 'bg-white text-red-600' : 'bg-gray-100 text-gray-500'
+                            isSelected ? (isPromoDept ? 'bg-white text-orange-600' : 'bg-white text-red-600') : (isPromoDept ? 'bg-orange-200/70 text-orange-800' : 'bg-gray-100 text-gray-500')
                           }`}>
                             {count}
                           </span>
@@ -7470,8 +7592,11 @@ export default function App() {
                   <div className="flex-1 overflow-y-auto pr-1 sm:pr-2 custom-scrollbar">
                     {(() => {
                       const renderPosCard = (product: any, idx?: number) => {
-                        const deptName = getProductDepartment(product);
+                        const isPromo = Boolean(product.isPromo);
+                        const deptName = isPromo ? 'PROMO' : getProductDepartment(product);
                         const isSelectedInSearch = ventasDisplayMode === 'search' && selectedIndex === idx;
+                        const promoPrice = Number(product.price) || 0;
+                        const regularPrice = Number(product.regularPrice) || 0;
                         return (
                           <div 
                             key={String(product.id)}
@@ -7479,31 +7604,35 @@ export default function App() {
                               triggerSingleScanAdd(product);
                               setSearchTerm('');
                             }}
-                            className={`pos-product-card min-w-0 w-full max-w-[220px] bg-white rounded-xl shadow-xs border transition-all group overflow-hidden cursor-pointer flex flex-col hover:border-yellow-400 hover:shadow-md ${
+                            className={`pos-product-card min-w-0 w-full max-w-[220px] rounded-xl shadow-xs border transition-all group overflow-hidden cursor-pointer flex flex-col hover:shadow-md ${
                               isSelectedInSearch
-                              ? 'border-yellow-400 shadow-lg ring-2 ring-yellow-200 scale-[1.01]'
-                              : 'border-gray-200/90'
+                              ? 'border-yellow-400 shadow-lg ring-2 ring-yellow-200 scale-[1.01] bg-white'
+                              : isPromo
+                                ? 'bg-orange-50/40 border-orange-300 hover:border-orange-500'
+                                : 'bg-white border-gray-200/90 hover:border-yellow-400'
                             }`}
                           >
                             <div className="pos-product-card-img w-full h-24 sm:h-28 max-h-28 shrink-0 bg-gray-50 relative overflow-hidden">
                               {product.image ? (
                                 <img src={product.image} alt={product.name} className="w-full h-full max-h-28 object-cover block transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
                               ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 bg-gray-50">
-                                  <ImageIcon size={28} strokeWidth={1.5} />
+                                <div className={`w-full h-full flex flex-col items-center justify-center ${isPromo ? 'bg-orange-100 text-orange-400' : 'text-gray-300 bg-gray-50'}`}>
+                                  {isPromo ? <Star size={28} strokeWidth={1.75} /> : <ImageIcon size={28} strokeWidth={1.5} />}
                                 </div>
                               )}
                               
-                              {/* Etiqueta de Departamento Asignado */}
+                              {/* Etiqueta de Departamento Asignado o PROMO */}
                               <div className="absolute top-1.5 left-1.5 max-w-[80%]">
-                                <span className="bg-yellow-400 text-red-800 text-[8px] sm:text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight truncate block">
+                                <span className={`text-[8px] sm:text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight truncate block ${
+                                  isPromo ? 'bg-orange-500 text-white' : 'bg-yellow-400 text-red-800'
+                                }`}>
                                   {deptName}
                                 </span>
                               </div>
 
                               {/* Alerta de Stock Bajo */}
                               <div className="absolute top-1.5 right-1.5 flex flex-col gap-1">
-                                {product.stock <= product.minStock && product.useInventory && (
+                                {!isPromo && product.stock <= product.minStock && product.useInventory && (
                                   <div className="bg-red-500 text-white p-1 rounded shadow-md" title={t.attentionLowStock}>
                                     <AlertTriangle size={12} />
                                   </div>
@@ -7517,21 +7646,42 @@ export default function App() {
                               </div>
                             </div>
 
-                            <div className="p-1.5 sm:p-2 flex flex-col flex-1 justify-between bg-white min-w-0">
+                            <div className={`p-1.5 sm:p-2 flex flex-col flex-1 justify-between min-w-0 ${isPromo ? 'bg-orange-50/40' : 'bg-white'}`}>
                               <div className="min-w-0">
-                                <h4 className="font-black text-gray-800 text-[10px] sm:text-[11px] leading-tight truncate uppercase tracking-tight" title={product.name || product.description}>
-                                  {product.name || product.description}
+                                <h4 className="font-black text-gray-800 text-[10px] sm:text-[11px] leading-tight truncate uppercase tracking-tight" title={isPromo ? product.title : (product.name || product.description)}>
+                                  {isPromo ? product.title : (product.name || product.description)}
                                 </h4>
-                                {product.barcode && (
-                                  <p className="text-[8px] text-gray-400 font-mono truncate">{product.barcode}</p>
+                                {isPromo ? (
+                                  <p className="text-[8px] text-orange-600 font-bold truncate">
+                                    {Array.isArray(product.promoProducts) && product.promoProducts.length > 0
+                                      ? `${product.promoProducts.length} prod. incl.`
+                                      : (product.description || 'Promoción')}
+                                  </p>
+                                ) : (
+                                  product.barcode && (
+                                    <p className="text-[8px] text-gray-400 font-mono truncate">{product.barcode}</p>
+                                  )
                                 )}
                               </div>
                               <div className="flex justify-between items-end gap-1 mt-1 pt-1 border-t border-gray-100">
-                                <span className="text-sm sm:text-base font-black text-green-600">${(Number(product.price) || 0).toFixed(2)}</span>
+                                <div className="flex flex-col leading-none">
+                                  {isPromo && regularPrice > promoPrice && promoPrice > 0 && (
+                                    <span className="text-[8px] text-gray-400 line-through font-bold">${regularPrice.toFixed(2)}</span>
+                                  )}
+                                  <span className={`text-sm sm:text-base font-black ${isPromo ? (promoPrice > 0 ? 'text-orange-600' : 'text-red-500') : 'text-green-600'}`}>
+                                    {isPromo && promoPrice <= 0 ? 'SIN PRECIO' : `$${promoPrice.toFixed(2)}`}
+                                  </span>
+                                </div>
                                 <div className="text-right">
-                                  <p className={`text-[8px] sm:text-[9px] font-black uppercase leading-none ${product.stock > product.minStock ? 'text-gray-400' : 'text-red-500'}`}>
-                                    {product.stock} {product.unit || t.unitUnd}
-                                  </p>
+                                  {isPromo ? (
+                                    <p className="text-[8px] sm:text-[9px] font-black uppercase leading-none text-orange-500">
+                                      OFERTA
+                                    </p>
+                                  ) : (
+                                    <p className={`text-[8px] sm:text-[9px] font-black uppercase leading-none ${product.stock > product.minStock ? 'text-gray-400' : 'text-red-500'}`}>
+                                      {product.stock} {product.unit || t.unitUnd}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -7566,7 +7716,10 @@ export default function App() {
 
                       // Si se seleccionó un departamento específico (distinto a "Todos"):
                       if (selectedDeptFilter !== 'Todos') {
-                        const deptProducts = productsList.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
+                        const isPromoView = selectedDeptFilter === 'Promociones';
+                        const deptProducts = isPromoView
+                          ? activePromotionsForSale
+                          : productsList.filter(p => getProductDepartment(p).toLowerCase() === selectedDeptFilter.toLowerCase().trim());
                         if (deptProducts.length === 0) {
                           return (
                             <div className="py-16 flex flex-col items-center justify-center text-gray-400 opacity-60">
@@ -7583,11 +7736,13 @@ export default function App() {
                         }
                         return (
                           <div className="space-y-3 pb-4">
-                            <div className="flex items-center justify-between bg-yellow-50 border border-yellow-200 px-3 py-2 rounded-xl">
+                            <div className={`flex items-center justify-between px-3 py-2 rounded-xl border ${isPromoView ? 'bg-orange-50 border-orange-200' : 'bg-yellow-50 border-yellow-200'}`}>
                               <div className="flex items-center gap-2">
-                                <span className="bg-yellow-400 text-red-800 text-[10px] font-black px-2 py-0.5 rounded-lg uppercase">{t.departmentLabel}</span>
+                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg uppercase ${isPromoView ? 'bg-orange-500 text-white' : 'bg-yellow-400 text-red-800'}`}>
+                                  {isPromoView ? 'OFERTAS ACTIVAS' : t.departmentLabel}
+                                </span>
                                 <h4 className="font-black text-gray-800 text-sm uppercase">{selectedDeptFilter}</h4>
-                                <span className="bg-white text-red-600 text-[10px] font-black px-2 py-0.5 rounded-full border border-yellow-200">
+                                <span className={`bg-white text-[10px] font-black px-2 py-0.5 rounded-full border ${isPromoView ? 'text-orange-600 border-orange-200' : 'text-red-600 border-yellow-200'}`}>
                                   {deptProducts.length} {deptProducts.length === 1 ? t.productCountSingular : t.productCountPlural}
                                 </span>
                               </div>
@@ -7606,9 +7761,9 @@ export default function App() {
                         );
                       }
 
-                      // Si está en 'Todos': agrupar y mostrar los productos DENTRO de sus departamentos asignados
-                      const activeDepts = availableDepartments.filter(d => d !== 'Todos');
-                      const hasAnyProducts = productsList.length > 0;
+                      // Si está en 'Todos': mostrar primero Promociones Activas y luego los productos dentro de sus departamentos
+                      const activeDepts = availableDepartments.filter(d => d !== 'Todos' && d !== 'Promociones');
+                      const hasAnyProducts = productsList.length > 0 || activePromotionsForSale.length > 0;
 
                       if (!hasAnyProducts) {
                         return (
@@ -7621,6 +7776,31 @@ export default function App() {
 
                       return (
                         <div className="space-y-6 pb-6">
+                          {activePromotionsForSale.length > 0 && (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between bg-gradient-to-r from-orange-50 to-yellow-50 border border-orange-200 px-3 py-2 rounded-xl shadow-xs">
+                                <div className="flex items-center gap-2">
+                                  <div className="bg-orange-500 text-white p-1 rounded-lg">
+                                    <Star size={14} />
+                                  </div>
+                                  <h4 className="font-black text-orange-800 text-xs uppercase tracking-wider">Promociones Activas</h4>
+                                  <span className="bg-white text-orange-600 text-[10px] font-black px-2 py-0.5 rounded-full border border-orange-200">
+                                    {activePromotionsForSale.length} {activePromotionsForSale.length === 1 ? 'oferta' : 'ofertas'}
+                                  </span>
+                                </div>
+                                <button
+                                  onClick={() => setSelectedDeptFilter('Promociones')}
+                                  className="text-[10px] font-black text-orange-600 hover:text-orange-700 uppercase tracking-wider flex items-center gap-1 hover:underline cursor-pointer"
+                                >
+                                  Ver solo Promociones →
+                                </button>
+                              </div>
+                              <div className="pos-product-grid grid w-full grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8 gap-1.5 auto-rows-max">
+                                {activePromotionsForSale.map(promoItem => renderPosCard(promoItem))}
+                              </div>
+                            </div>
+                          )}
+
                           {activeDepts.map(dept => {
                             const deptProducts = productsList.filter(p => getProductDepartment(p).toLowerCase() === dept.toLowerCase().trim());
                             if (deptProducts.length === 0) return null;
@@ -9935,22 +10115,80 @@ export default function App() {
 
               <div className="p-8">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                  {/* Formulario de Nueva Promoción */}
-                  <div className="bg-yellow-50 p-8 rounded-[2rem] border-2 border-yellow-200">
-                    <h3 className="text-2xl font-black text-gray-800 mb-6 flex items-center gap-2">
-                      <Plus className="text-yellow-600" /> NUEVA PROMOCIÓN
-                    </h3>
+                  {/* Formulario de Nueva / Editar Promoción */}
+                  <div className="bg-yellow-50 p-6 sm:p-8 rounded-[2rem] border-2 border-yellow-200">
+                    <div className="flex items-center justify-between mb-6 gap-2">
+                      <h3 className="text-2xl font-black text-gray-800 flex items-center gap-2">
+                        {editingPromoId ? <Pencil className="text-yellow-600" /> : <Plus className="text-yellow-600" />}
+                        {editingPromoId ? 'EDITAR PROMOCIÓN' : 'NUEVA PROMOCIÓN'}
+                      </h3>
+                      {editingPromoId && (
+                        <button
+                          onClick={() => {
+                            setEditingPromoId(null);
+                            setPromoProductSearch('');
+                            setPromoForm({
+                              title: '',
+                              description: '',
+                              price: '',
+                              costPrice: '',
+                              productIds: [],
+                              image: null,
+                              startDate: new Date().toISOString().split('T')[0],
+                              endDate: new Date().toISOString().split('T')[0],
+                              active: true
+                            });
+                          }}
+                          className="text-xs font-black text-gray-500 hover:text-red-600 uppercase"
+                        >
+                          Cancelar edición
+                        </button>
+                      )}
+                    </div>
                     
-                    <div className="space-y-6">
+                    <div className="space-y-5">
                       <div className="space-y-2">
-                        <label className="font-black text-gray-700 uppercase text-xs tracking-widest">Título de la Promo</label>
+                        <label className="font-black text-gray-700 uppercase text-xs tracking-widest">Título de la Promo *</label>
                         <input 
                           type="text"
                           value={promoForm.title || ''}
                           onChange={(e) => setPromoForm({...promoForm, title: e.target.value})}
-                          placeholder="Ej: Oferta de Verano"
-                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors"
+                          placeholder="Ej: Combo Familiar o 2x1 Refrescos"
+                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-3.5 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors"
                         />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <label className="font-black text-gray-700 uppercase text-xs tracking-widest">Precio de Oferta ($) *</label>
+                          <div className="relative">
+                            <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-black text-orange-600">$</span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={promoForm.price}
+                              onChange={(e) => setPromoForm({...promoForm, price: e.target.value})}
+                              placeholder="0.00"
+                              className="w-full bg-white border-2 border-orange-300 rounded-2xl p-3.5 pl-8 font-black text-orange-600 text-lg outline-none focus:border-orange-500 transition-colors"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <label className="font-black text-gray-700 uppercase text-xs tracking-widest">Costo Opcional ($)</label>
+                          <div className="relative">
+                            <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-black text-gray-400">$</span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={promoForm.costPrice}
+                              onChange={(e) => setPromoForm({...promoForm, costPrice: e.target.value})}
+                              placeholder="Auto"
+                              className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-3.5 pl-8 font-bold text-gray-700 text-lg outline-none focus:border-yellow-400 transition-colors"
+                            />
+                          </div>
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -9959,9 +10197,90 @@ export default function App() {
                           value={promoForm.description || ''}
                           onChange={(e) => setPromoForm({...promoForm, description: e.target.value})}
                           placeholder="Detalles de la promoción..."
-                          rows={3}
-                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-4 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors resize-none"
+                          rows={2}
+                          className="w-full bg-white border-2 border-yellow-200 rounded-2xl p-3.5 font-bold text-gray-700 outline-none focus:border-yellow-400 transition-colors resize-none"
                         />
+                      </div>
+
+                      {/* Productos incluidos (opcional) para descontar stock y calcular ahorro */}
+                      <div className="bg-white p-4 rounded-2xl border-2 border-yellow-200 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="font-black text-gray-700 uppercase text-[10px] tracking-widest">Productos incluidos (Opcional)</label>
+                          <span className="text-[10px] font-bold text-orange-600">{promoForm.productIds.length} seleccionado(s)</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={promoProductSearch}
+                          onChange={(e) => setPromoProductSearch(e.target.value)}
+                          placeholder="Buscar producto del inventario para vincular..."
+                          className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-bold text-gray-700 outline-none focus:border-orange-400"
+                        />
+                        {promoForm.productIds.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {promoForm.productIds.map(pid => {
+                              const prod = productsList.find(p => String(p.id) === String(pid));
+                              if (!prod) return null;
+                              return (
+                                <span
+                                  key={String(pid)}
+                                  className="inline-flex items-center gap-1 bg-orange-100 text-orange-800 px-2 py-1 rounded-lg text-[10px] font-black"
+                                >
+                                  <span className="truncate max-w-[140px]">{prod.name || prod.description}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPromoForm(prev => ({ ...prev, productIds: prev.productIds.filter(id => String(id) !== String(pid)) }))}
+                                    className="hover:text-red-600"
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {promoForm.productIds.length > 0 && (() => {
+                          const linked = promoForm.productIds.map(id => productsList.find(p => String(p.id) === String(id))).filter(Boolean);
+                          const normalTotal = linked.reduce((s, p: any) => s + Number(p.sellPrice ?? p.price ?? 0), 0);
+                          const costTotal = linked.reduce((s, p: any) => s + Number(p.costPrice ?? 0), 0);
+                          return (
+                            <div className="flex items-center justify-between text-[10px] font-bold text-gray-500 pt-1 border-t border-gray-100">
+                              <span>Precio normal: <strong className="text-gray-800">${normalTotal.toFixed(2)}</strong></span>
+                              <span>Costo ref.: <strong className="text-gray-800">${costTotal.toFixed(2)}</strong></span>
+                            </div>
+                          );
+                        })()}
+                        {promoProductSearch.trim() && (
+                          <div className="max-h-36 overflow-y-auto custom-scrollbar divide-y divide-gray-100 border border-gray-100 rounded-xl">
+                            {productsList
+                              .filter(p => {
+                                const q = promoProductSearch.toLowerCase().trim();
+                                return (p.name || '').toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q) || (p.barcode || '').toString().toLowerCase().includes(q);
+                              })
+                              .slice(0, 12)
+                              .map(p => {
+                                const selected = promoForm.productIds.some(id => String(id) === String(p.id));
+                                return (
+                                  <button
+                                    key={String(p.id)}
+                                    type="button"
+                                    onClick={() => {
+                                      setPromoForm(prev => {
+                                        const nextIds = selected
+                                          ? prev.productIds.filter(id => String(id) !== String(p.id))
+                                          : [...prev.productIds, p.id];
+                                        return { ...prev, productIds: nextIds };
+                                      });
+                                    }}
+                                    className={`w-full px-3 py-2 flex items-center justify-between text-left text-xs transition-colors ${selected ? 'bg-orange-50 text-orange-800 font-black' : 'hover:bg-gray-50 text-gray-700 font-bold'}`}
+                                  >
+                                    <span className="truncate">{p.name || p.description}</span>
+                                    <span className="shrink-0 ml-2">${Number(p.sellPrice ?? p.price ?? 0).toFixed(2)} {selected ? '✓' : '+'}</span>
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        )}
+                        <p className="text-[10px] font-bold text-gray-400">Si vinculas productos, al facturar la promo en Ventas se descontarán automáticamente del inventario.</p>
                       </div>
 
                       <div className="grid grid-cols-2 gap-4">
@@ -10013,7 +10332,7 @@ export default function App() {
                             </label>
                           </div>
                           {promoForm.image && (
-                            <div className="relative w-24 h-24 rounded-2xl overflow-hidden border-2 border-yellow-400">
+                            <div className="relative w-24 h-24 rounded-2xl overflow-hidden border-2 border-yellow-400 shrink-0">
                               <img src={promoForm.image} alt="Preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                               <button 
                                 onClick={() => setPromoForm({...promoForm, image: null})}
@@ -10026,92 +10345,234 @@ export default function App() {
                         </div>
                       </div>
 
+                      <label className="flex items-center gap-3 cursor-pointer bg-white p-3 rounded-xl border border-yellow-200">
+                        <input
+                          type="checkbox"
+                          checked={promoForm.active}
+                          onChange={(e) => setPromoForm({...promoForm, active: e.target.checked})}
+                          className="w-5 h-5 text-orange-500 rounded"
+                        />
+                        <span className="text-xs font-black uppercase text-gray-700">Mostrar disponible para facturar en Ventas</span>
+                      </label>
+
                       <button 
                         onClick={() => {
-                          if (!promoForm.title) {
+                          if (!promoForm.title.trim()) {
                             showMessage('El título es obligatorio', 'error');
                             return;
                           }
-                          const newPromo: Promotion = {
-                            ...promoForm,
-                            id: Date.now()
+                          const parsedPrice = parseFloat(String(promoForm.price));
+                          if (isNaN(parsedPrice) || parsedPrice <= 0) {
+                            showMessage('Ingresa un precio de oferta mayor a 0 para poder facturar la promoción en Ventas.', 'error');
+                            return;
+                          }
+                          if (promoForm.startDate && promoForm.endDate && promoForm.endDate < promoForm.startDate) {
+                            showMessage('La fecha de finalización no puede ser menor a la de inicio.', 'error');
+                            return;
+                          }
+                          const linkedCost = promoForm.productIds
+                            .map(id => productsList.find(p => String(p.id) === String(id)))
+                            .filter(Boolean)
+                            .reduce((sum, p: any) => sum + Number(p.costPrice || 0), 0);
+                          const parsedCost = promoForm.costPrice !== '' ? parseFloat(String(promoForm.costPrice)) : linkedCost;
+                          const safeCost = isNaN(parsedCost) ? 0 : Math.max(0, parsedCost);
+
+                          const promoData: Promotion = {
+                            id: editingPromoId || Date.now(),
+                            title: promoForm.title.trim(),
+                            description: (promoForm.description || '').trim(),
+                            price: parsedPrice,
+                            costPrice: safeCost,
+                            productIds: promoForm.productIds,
+                            image: promoForm.image,
+                            startDate: promoForm.startDate,
+                            endDate: promoForm.endDate,
+                            active: promoForm.active
                           };
-                          setPromotionsList(prev => [...prev, newPromo]);
+
+                          if (editingPromoId) {
+                            setPromotionsList(prev => prev.map(p => p.id === editingPromoId ? promoData : p));
+                            showMessage('Promoción actualizada y disponible en Ventas', 'success');
+                          } else {
+                            setPromotionsList(prev => [promoData, ...prev]);
+                            showMessage('Promoción guardada y disponible para facturar en Ventas', 'success');
+                          }
+
+                          setEditingPromoId(null);
+                          setPromoProductSearch('');
                           setPromoForm({
                             title: '',
                             description: '',
+                            price: '',
+                            costPrice: '',
+                            productIds: [],
                             image: null,
                             startDate: new Date().toISOString().split('T')[0],
                             endDate: new Date().toISOString().split('T')[0],
                             active: true
                           });
                         }}
-                        className="w-full bg-yellow-500 text-white py-4 rounded-2xl font-black text-xl shadow-[0_6px_0_0_rgba(202,138,4,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
+                        className="w-full bg-yellow-500 hover:bg-yellow-400 text-white py-4 rounded-2xl font-black text-xl shadow-[0_6px_0_0_rgba(202,138,4,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        <Save size={24} /> GUARDAR PROMOCIÓN
+                        <Save size={24} /> {editingPromoId ? 'ACTUALIZAR PROMOCIÓN' : 'GUARDAR PROMOCIÓN'}
                       </button>
                     </div>
                   </div>
 
                   {/* Listado de Promociones */}
                   <div className="space-y-6">
-                    <h3 className="text-2xl font-black text-gray-800 flex items-center gap-2">
-                      <ClipboardList className="text-orange-500" /> LISTADO DE PROMOS
-                    </h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-2xl font-black text-gray-800 flex items-center gap-2">
+                        <ClipboardList className="text-orange-500" /> LISTADO DE PROMOS
+                      </h3>
+                      <button
+                        onClick={() => {
+                          setSelectedDeptFilter('Promociones');
+                          setCurrentView('ventas');
+                        }}
+                        className="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                      >
+                        <ShoppingCart size={14} /> Ver en Ventas
+                      </button>
+                    </div>
                     
-                    <div className="grid grid-cols-1 gap-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
+                    <div className="grid grid-cols-1 gap-4 max-h-[750px] overflow-y-auto pr-2 custom-scrollbar">
                       {promotionsList.length === 0 ? (
                         <div className="bg-gray-50 border-2 border-dashed border-gray-200 rounded-3xl p-12 text-center">
                           <Star size={48} className="text-gray-300 mx-auto mb-4" />
-                          <p className="text-gray-400 font-bold">No hay promociones activas</p>
+                          <p className="text-gray-400 font-bold">No hay promociones registradas</p>
                         </div>
                       ) : (
-                        promotionsList.map((promo) => (
-                          <motion.div 
-                            layout
-                            key={promo.id}
-                            className="bg-white border-2 border-gray-100 rounded-[2rem] p-4 flex gap-4 group hover:border-yellow-200 transition-colors shadow-sm"
-                          >
-                            <div className="w-24 h-24 rounded-2xl bg-gray-100 overflow-hidden flex-shrink-0 border border-gray-100">
-                              {promo.image ? (
-                                <img src={promo.image} alt={promo.title} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-gray-300">
-                                  <ImageIcon size={32} />
+                        promotionsList.map((promo) => {
+                          const status = getPromoStatus(promo);
+                          const posItem = promoToPosItem(promo);
+                          const statusStyles: Record<string, string> = {
+                            activa: 'bg-green-100 text-green-700',
+                            programada: 'bg-blue-100 text-blue-700',
+                            vencida: 'bg-red-100 text-red-700',
+                            pausada: 'bg-gray-200 text-gray-600'
+                          };
+                          return (
+                            <motion.div 
+                              layout
+                              key={promo.id}
+                              className="bg-white border-2 border-gray-100 rounded-[2rem] p-4 flex flex-col gap-3 group hover:border-orange-300 transition-colors shadow-sm"
+                            >
+                              <div className="flex gap-4">
+                                <div className="w-24 h-24 rounded-2xl bg-gray-100 overflow-hidden flex-shrink-0 border border-gray-100">
+                                  {promo.image ? (
+                                    <img src={promo.image} alt={promo.title} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center bg-orange-50 text-orange-300">
+                                      <Star size={32} />
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex justify-between items-start">
-                                <h4 className="font-black text-gray-800 text-lg truncate">{promo.title}</h4>
-                                <button 
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex justify-between items-start gap-2">
+                                    <div className="min-w-0">
+                                      <h4 className="font-black text-gray-800 text-lg truncate">{promo.title}</h4>
+                                      <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${statusStyles[status]}`}>
+                                          {status}
+                                        </span>
+                                        <span className="text-base font-black text-orange-600">
+                                          {posItem.price > 0 ? `$${posItem.price.toFixed(2)}` : 'Sin precio'}
+                                        </span>
+                                        {posItem.regularPrice > posItem.price && posItem.price > 0 && (
+                                          <span className="text-xs text-gray-400 line-through font-bold">
+                                            ${posItem.regularPrice.toFixed(2)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <button 
+                                      onClick={() => {
+                                        setConfirmDialog({
+                                          text: '¿Eliminar esta promoción?',
+                                          onConfirm: () => {
+                                            setPromotionsList(prev => prev.filter(p => p.id !== promo.id));
+                                            if (editingPromoId === promo.id) setEditingPromoId(null);
+                                            showMessage('Promoción eliminada', 'success');
+                                          }
+                                        });
+                                      }}
+                                      className="text-red-300 hover:text-red-500 p-1 transition-colors shrink-0"
+                                      title="Eliminar promoción"
+                                    >
+                                      <Trash2 size={18} />
+                                    </button>
+                                  </div>
+                                  {promo.description && (
+                                    <p className="text-xs text-gray-500 font-medium line-clamp-2 mt-1.5">{promo.description}</p>
+                                  )}
+                                  {posItem.promoProducts.length > 0 && (
+                                    <p className="text-[10px] font-black text-orange-600 mt-1">
+                                      Incluye: {posItem.promoProducts.map(lp => lp.name).join(', ')}
+                                    </p>
+                                  )}
+                                  <div className="flex items-center gap-3 text-[10px] font-black uppercase tracking-widest mt-2">
+                                    <div className="flex items-center gap-1 text-blue-500">
+                                      <Calendar size={12} /> {promo.startDate || 'Sin inicio'}
+                                    </div>
+                                    <div className="text-gray-300">/</div>
+                                    <div className="flex items-center gap-1 text-red-500">
+                                      <Calendar size={12} /> {promo.endDate || 'Sin fin'}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-100">
+                                <button
                                   onClick={() => {
-                                    setConfirmDialog({
-                                      text: '¿Eliminar esta promoción?',
-                                      onConfirm: () => {
-                                        setPromotionsList(prev => prev.filter(p => p.id !== promo.id));
-                                        showMessage('Promoción eliminada', 'success');
-                                      }
+                                    setEditingPromoId(promo.id);
+                                    setPromoForm({
+                                      title: promo.title,
+                                      description: promo.description || '',
+                                      price: promo.price !== undefined ? promo.price : '',
+                                      costPrice: promo.costPrice !== undefined ? promo.costPrice : '',
+                                      productIds: Array.isArray(promo.productIds) ? promo.productIds : [],
+                                      image: promo.image || null,
+                                      startDate: promo.startDate || new Date().toISOString().split('T')[0],
+                                      endDate: promo.endDate || new Date().toISOString().split('T')[0],
+                                      active: promo.active
                                     });
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
                                   }}
-                                  className="text-red-300 hover:text-red-500 p-1 transition-colors"
+                                  className="px-3 py-1.5 rounded-xl bg-yellow-50 hover:bg-yellow-100 text-yellow-800 border border-yellow-200 text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
                                 >
-                                  <Trash2 size={18} />
+                                  <Pencil size={12} /> Editar
                                 </button>
+                                <button
+                                  onClick={() => {
+                                    setPromotionsList(prev => prev.map(p => p.id === promo.id ? { ...p, active: !p.active } : p));
+                                    showMessage(!promo.active ? 'Promoción activada en Ventas' : 'Promoción pausada', 'info');
+                                  }}
+                                  className={`px-3 py-1.5 rounded-xl border text-[10px] font-black uppercase cursor-pointer ${
+                                    promo.active
+                                      ? 'bg-gray-50 hover:bg-gray-100 text-gray-700 border-gray-200'
+                                      : 'bg-green-50 hover:bg-green-100 text-green-700 border-green-200'
+                                  }`}
+                                >
+                                  {promo.active ? 'Pausar' : 'Activar'}
+                                </button>
+                                {status === 'activa' && posItem.price > 0 && (
+                                  <button
+                                    onClick={() => {
+                                      addToCart(posItem);
+                                      setCurrentView('ventas');
+                                      showMessage(`Promoción "${promo.title}" agregada a la factura`, 'success');
+                                    }}
+                                    className="ml-auto px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <ShoppingCart size={12} /> Facturar en Ventas
+                                  </button>
+                                )}
                               </div>
-                              <p className="text-sm text-gray-500 font-medium line-clamp-2 mb-2">{promo.description}</p>
-                              <div className="flex items-center gap-4 text-[10px] font-black uppercase tracking-widest">
-                                <div className="flex items-center gap-1 text-blue-500">
-                                  <Calendar size={12} /> {promo.startDate}
-                                </div>
-                                <div className="text-gray-300">/</div>
-                                <div className="flex items-center gap-1 text-red-500">
-                                  <Calendar size={12} /> {promo.endDate}
-                                </div>
-                              </div>
-                            </div>
-                          </motion.div>
-                        ))
+                            </motion.div>
+                          );
+                        })
                       )}
                     </div>
                   </div>
