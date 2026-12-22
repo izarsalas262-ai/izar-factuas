@@ -400,6 +400,8 @@ interface Sale {
   subtotal: number;
   discount: number;
   itbis: number;
+  taxName?: string;
+  taxRate?: number;
   tipAmount: number;
   total: number;
   date: string;
@@ -548,6 +550,8 @@ interface Quotation {
   subtotal: number;
   discount: number;
   itbis: number;
+  taxName?: string;
+  taxRate?: number;
   total: number;
   createdAt: string;
   validUntil: string;
@@ -728,7 +732,7 @@ const CustomerSearchSelect = ({
                       <div className={`font-black uppercase tracking-tight truncate text-xs ${value === c.id ? scheme.text : 'text-gray-800'}`}>{c.name}</div>
                       <div className="flex gap-2 mt-0.5">
                         <span className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">Tel: {c.phone}</span>
-                        {c.rnc && <span className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">RNC: {c.rnc}</span>}
+                        {c.rnc && <span className="text-[9px] font-bold text-gray-400 uppercase tracking-tighter">{c.rnc}</span>}
                       </div>
                     </div>
                     {value === c.id && <Check size={14} className={scheme.text} />}
@@ -1504,7 +1508,10 @@ export default function App() {
       openDrawerOnPrint: true,
       fontFamily: '"Inter", sans-serif',
       isBold: false,
-      fontSize: 'base'
+      fontSize: 'base',
+      taxName: 'ITBIS',
+      taxRate: 18,
+      taxIdLabel: 'RNC'
     };
     try {
       const saved = localStorage.getItem('yg_ticket_config');
@@ -1517,6 +1524,10 @@ export default function App() {
       return defaultTicket;
     }
   });
+
+  const taxName = String(ticketConfig.taxName ?? 'ITBIS').trim() || 'ITBIS';
+  const taxRate = Number.isFinite(Number(ticketConfig.taxRate)) ? Math.max(0, Math.min(100, Number(ticketConfig.taxRate))) : 18;
+  const taxIdLabel = String(ticketConfig.taxIdLabel ?? 'RNC').trim() || 'RNC';
 
   useEffect(() => {
     localStorage.setItem('yg_ticket_config', JSON.stringify(ticketConfig));
@@ -1841,7 +1852,7 @@ export default function App() {
             const randomProd = demoProducts[Math.floor(Math.random() * demoProducts.length)];
             const qty = 1 + Math.floor(Math.random() * 3);
             const subtotal = randomProd.price * qty;
-            const itbis = subtotal * 0.18;
+            const itbis = subtotal * (taxRate / 100);
             const total = subtotal + itbis;
             
             demoSales.push({
@@ -1850,6 +1861,8 @@ export default function App() {
                 subtotal,
                 discount: 0,
                 itbis,
+                taxName,
+                taxRate,
                 tipAmount: 0,
                 total,
                 date: date.toISOString(),
@@ -3280,7 +3293,7 @@ export default function App() {
   }, [subtotal, selectedCustomerData]);
 
   const subtotalAfterDiscount = (subtotal || 0) - (customerDiscountAmount || 0);
-  const itbisAmount = useItbis ? (subtotalAfterDiscount * 0.18) : 0;
+  const itbisAmount = useItbis ? (subtotalAfterDiscount * (taxRate / 100)) : 0;
   const tipAmount = ((subtotalAfterDiscount || 0) * (tipPercentage || 0)) / 100;
   const total = (subtotalAfterDiscount || 0) + itbisAmount + (tipAmount || 0);
   const totalItems = cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
@@ -3333,6 +3346,8 @@ export default function App() {
       subtotal: subtotalAfterDiscount,
       discount: customerDiscountAmount,
       itbis: itbisAmount,
+      taxName,
+      taxRate,
       total: total,
       createdAt: new Date().toISOString(),
       validUntil: validUntilDate.toISOString(),
@@ -3550,7 +3565,9 @@ export default function App() {
     const quotItems = Array.isArray(quot.items) ? quot.items : [];
     const quotTotal = Number(quot.total || 0);
     const quotItbis = Number(quot.itbis || 0);
-    const quotSubtotal = quotTotal / (quotItbis > 0 ? 1.18 : 1);
+    const quotTaxName = quot.taxName || taxName;
+    const quotTaxRate = Number.isFinite(Number(quot.taxRate)) ? Number(quot.taxRate) : taxRate;
+    const quotSubtotal = Number(quot.subtotal) > 0 ? Number(quot.subtotal) : (quotItbis > 0 ? Math.max(0, quotTotal - quotItbis) : quotTotal);
 
     const html = `
       <!DOCTYPE html>
@@ -3610,7 +3627,7 @@ export default function App() {
             ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
             <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
             ${ticketConfig?.address ? `<div>${escapeHtml(ticketConfig.address)}</div>` : ''}
-            <div>${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
+            <div>${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| ${escapeHtml(taxIdLabel)}: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
             <div class="doc-type">COTIZACIÓN / PRESUPUESTO</div>
           </div>
 
@@ -3659,7 +3676,7 @@ export default function App() {
             </div>
             ${quotItbis > 0 ? `
               <div class="total-row">
-                <span>ITBIS (18%):</span>
+                <span>${escapeHtml(quotTaxName)} (${quotTaxRate}%):</span>
                 <span style="min-width: 80px; font-weight: bold;">$${quotItbis.toFixed(2)}</span>
               </div>
             ` : ''}
@@ -3857,6 +3874,8 @@ export default function App() {
       subtotal: subtotalAfterDiscount,
       discount: customerDiscountAmount,
       itbis: itbisAmount,
+      taxName,
+      taxRate,
       tipAmount: tipAmount,
       total: total,
       paymentMethod: paymentMethod,
@@ -4526,7 +4545,7 @@ export default function App() {
             <div class="store-info">
               ${ticketConfig?.address ? `${escapeHtml(ticketConfig.address)}<br>` : ''}
               ${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)} ` : ''}
-              ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}
+              ${ticketConfig?.rnc ? `| ${escapeHtml(taxIdLabel)}: ${escapeHtml(ticketConfig.rnc)}` : ''}
             </div>
             <div class="doc-title">${titleLabel}</div>
           </div>
@@ -4640,7 +4659,7 @@ export default function App() {
         detailsY += 4;
       }
       if (phone || rnc) {
-        doc.text(`Tel: ${phone || 'N/A'}${rnc ? ` | RNC: ${rnc}` : ''}`, 15, detailsY);
+        doc.text(`Tel: ${phone || 'N/A'}${rnc ? ` | ${taxIdLabel}: ${rnc}` : ''}`, 15, detailsY);
         detailsY += 4;
       }
 
@@ -5161,7 +5180,7 @@ export default function App() {
                 ${ticketConfig?.showLogo && ticketConfig?.logo ? `<img src="${escapeHtml(ticketConfig.logo)}" class="logo" />` : ''}
                 <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
                 ${ticketConfig?.address ? `<div style="font-size: ${m.subFontSize};">${escapeHtml(ticketConfig.address)}</div>` : ''}
-                <div style="font-size: ${m.subFontSize};">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
+                <div style="font-size: ${m.subFontSize};">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| ${escapeHtml(taxIdLabel)}: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
               </div>
               
               <div class="title">REPORTE DE CORTE DE CAJA</div>
@@ -5340,7 +5359,7 @@ export default function App() {
         detailsY += 3.8;
       }
       if (phone || rnc) {
-        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| RNC: ${rnc}` : ''}`, 15, detailsY);
+        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| ${taxIdLabel}: ${rnc}` : ''}`, 15, detailsY);
         detailsY += 3.8;
       }
 
@@ -5728,7 +5747,7 @@ export default function App() {
         [`REPORTE DE CORTE DE CAJA - ${report.label.toUpperCase()}`],
         ['Tienda / Negocio:', ticketConfig?.storeName || 'Y.G Facturación'],
         ['Dirección:', ticketConfig?.address || 'N/A'],
-        ['Teléfono / RNC:', `${ticketConfig?.phone || 'N/A'} | RNC: ${ticketConfig?.rnc || 'N/A'}`],
+        [`Teléfono / ${taxIdLabel}:`, `${ticketConfig?.phone || 'N/A'} | ${taxIdLabel}: ${ticketConfig?.rnc || 'N/A'}`],
         ['Inicio de Turno:', formatShiftDateTime(report.startIso)],
         ['Hora de Corte:', formatShiftDateTime(report.endIso)],
         ['Cajero / Responsable:', report.cashier || 'Administrador'],
@@ -6143,7 +6162,7 @@ export default function App() {
             <div class="store-info">
               ${ticketConfig?.address ? `${escapeHtml(ticketConfig.address)}<br>` : ''}
               ${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}<br>` : ''}
-              ${ticketConfig?.rnc ? `RNC: ${escapeHtml(ticketConfig.rnc)}<br>` : ''}
+              ${ticketConfig?.rnc ? `${escapeHtml(taxIdLabel)}: ${escapeHtml(ticketConfig.rnc)}<br>` : ''}
               ${ticketConfig?.website ? escapeHtml(ticketConfig.website) : ''}
             </div>
           </div>
@@ -6194,7 +6213,7 @@ export default function App() {
           <div class="totals">
             <div class="row"><span>SUBTOTAL:</span> <span>$${saleSubtotal.toFixed(2)}</span></div>
             ${saleDiscount > 0 ? `<div class="row" style="color: #b91c1c;"><span>DESCUENTO:</span> <span>-$${saleDiscount.toFixed(2)}</span></div>` : ''}
-            ${saleItbis > 0 ? `<div class="row"><span>ITBIS (18%):</span> <span>$${saleItbis.toFixed(2)}</span></div>` : ''}
+            ${saleItbis > 0 ? `<div class="row"><span>${escapeHtml(sale.taxName || taxName)} (${Number.isFinite(Number(sale.taxRate)) ? Number(sale.taxRate) : taxRate}%):</span> <span>$${saleItbis.toFixed(2)}</span></div>` : ''}
             ${saleTip > 0 ? `<div class="row" style="color: #15803d;"><span>PROPINA:</span> <span>$${saleTip.toFixed(2)}</span></div>` : ''}
             <div class="row" style="font-size: ${m.isOffice ? '20px' : (m.is58 ? '14px' : '16px')}; margin-top: 8px; border-top: 1px solid #000; padding-top: 8px;">
               <span>TOTAL DOP:</span> <span>$${saleTotal.toFixed(2)}</span>
@@ -6311,7 +6330,7 @@ export default function App() {
         detailsY += 4;
       }
       if (phone || rnc) {
-        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| RNC: ${rnc}` : ''}`, 15, detailsY);
+        doc.text(`Tel: ${phone || 'N/A'} ${rnc ? `| ${taxIdLabel}: ${rnc}` : ''}`, 15, detailsY);
         detailsY += 4;
       }
 
@@ -6346,7 +6365,7 @@ export default function App() {
 
       if (customer?.rnc) {
         doc.setFont('helvetica', 'bold');
-        doc.text('RNC/CÉDULA:', 20, y + 12);
+        doc.text(`${taxIdLabel.toUpperCase()}:`, 20, y + 12);
         doc.setFont('helvetica', 'normal');
         doc.text(customer.rnc, 50, y + 12);
       }
@@ -6549,7 +6568,7 @@ export default function App() {
             <div>
               <div class="store-name">${escapeHtml(ticketConfig?.storeName || 'TIENDA')}</div>
               <div style="font-size: 11px; color: #444;">${escapeHtml(ticketConfig?.address || '')}</div>
-              <div style="font-size: 11px; color: #444;">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| RNC: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
+              <div style="font-size: 11px; color: #444;">${ticketConfig?.phone ? `Tel: ${escapeHtml(ticketConfig.phone)}` : ''} ${ticketConfig?.rnc ? `| ${escapeHtml(taxIdLabel)}: ${escapeHtml(ticketConfig.rnc)}` : ''}</div>
             </div>
             <div style="text-align: right;">
               <div style="font-size: 16px; font-weight: 900;">REPORTE DE VENTAS</div>
@@ -8311,7 +8330,13 @@ export default function App() {
                     <div className="mt-8 pt-8 border-t-4 border-red-700">
                       <div className="space-y-2 mb-6">
                         <div className="flex items-center justify-between mb-2 bg-red-700/30 p-3 rounded-2xl border border-red-500/50">
-                          <span className="text-xs font-black uppercase tracking-widest text-red-200">{t.applyItbis}</span>
+                          <span className="text-xs font-black uppercase tracking-widest text-red-200">
+                            {currentLanguage === 'en'
+                              ? `Apply ${taxName} (${taxRate}%)`
+                              : currentLanguage === 'fr'
+                                ? `Appliquer ${taxName} (${taxRate}%)`
+                                : `Aplicar ${taxName} (${taxRate}%)`}
+                          </span>
                           <button 
                             onClick={() => setUseItbis(!useItbis)}
                             className={`w-12 h-6 rounded-full transition-colors relative ${useItbis ? 'bg-green-500' : 'bg-red-900'}`}
@@ -8343,7 +8368,7 @@ export default function App() {
                         </div>
                         {useItbis && (
                           <div className="flex justify-between text-red-200 font-bold">
-                            <span>{t.itbisLabel}</span>
+                            <span>{taxName} ({taxRate}%):</span>
                             <span>${itbisAmount.toFixed(2)}</span>
                           </div>
                         )}
@@ -11060,7 +11085,7 @@ export default function App() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="font-black text-gray-700 uppercase text-[10px] tracking-widest">RNC (Opcional)</label>
+                        <label className="font-black text-gray-700 uppercase text-[10px] tracking-widest">{taxIdLabel} (Opcional)</label>
                         <input 
                           type="text"
                           value={customerForm.rnc || ''}
@@ -11217,7 +11242,7 @@ export default function App() {
                               {customer.rnc && (
                                 <div className="flex items-center gap-2 text-sm text-gray-600 font-medium">
                                   <ArrowRight size={14} className="text-red-400" />
-                                  <span className="font-black">RNC: {customer.rnc}</span>
+                                  <span className="font-black">{taxIdLabel}: {customer.rnc}</span>
                                 </div>
                               )}
                               {customer.discountPercentage && customer.discountPercentage > 0 && (
@@ -11452,7 +11477,7 @@ export default function App() {
                                 {customersList.find(c => c.id === sale.customerId)?.name || 'Mostrador'}
                               </div>
                               {customersList.find(c => c.id === sale.customerId)?.rnc && (
-                                <div className="text-[10px] text-gray-400">RNC: {customersList.find(c => c.id === sale.customerId)?.rnc}</div>
+                                <div className="text-[10px] text-gray-400">{taxIdLabel}: {customersList.find(c => c.id === sale.customerId)?.rnc}</div>
                               )}
                             </td>
                             <td className="p-4">
@@ -14574,9 +14599,66 @@ export default function App() {
                         </div>
                       </div>
 
+                      <div className="bg-blue-50/60 border-2 border-blue-100 rounded-2xl p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] font-black text-blue-700 uppercase tracking-widest">
+                            {currentLanguage === 'en'
+                              ? 'Tax & Fiscal ID (By Country)'
+                              : currentLanguage === 'fr'
+                                ? 'Taxe et ID Fiscal (Par Pays)'
+                                : currentLanguage === 'pt'
+                                  ? 'Imposto e ID Fiscal (Por País)'
+                                  : 'Impuesto e ID Fiscal (Según tu País)'}
+                          </p>
+                          <span className="text-[10px] font-black text-blue-600 bg-white px-2 py-0.5 rounded-lg border border-blue-200">
+                            {taxName} ({taxRate}%)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[9px] font-black text-gray-500 uppercase tracking-wider block mb-1">
+                              {currentLanguage === 'en' ? 'Tax Name' : currentLanguage === 'fr' ? 'Nom Taxe' : currentLanguage === 'pt' ? 'Nome Imposto' : 'Nombre'}
+                            </label>
+                            <input
+                              type="text"
+                              value={ticketConfig.taxName ?? 'ITBIS'}
+                              onChange={(e) => setTicketConfig({ ...ticketConfig, taxName: e.target.value })}
+                              placeholder="IVA, ITBIS, VAT..."
+                              className="w-full bg-white border-2 border-blue-100 rounded-xl p-2.5 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-black text-gray-500 uppercase tracking-wider block mb-1">
+                              {currentLanguage === 'en' ? 'Rate (%)' : currentLanguage === 'fr' ? 'Taux (%)' : currentLanguage === 'pt' ? 'Taxa (%)' : 'Tasa (%)'}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="0.01"
+                              value={ticketConfig.taxRate ?? 18}
+                              onChange={(e) => setTicketConfig({ ...ticketConfig, taxRate: e.target.value === '' ? 0 : Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)) })}
+                              className="w-full bg-white border-2 border-blue-100 rounded-xl p-2.5 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-black text-gray-500 uppercase tracking-wider block mb-1">
+                              {currentLanguage === 'en' ? 'ID Label' : currentLanguage === 'fr' ? 'Libellé ID' : currentLanguage === 'pt' ? 'Etiqueta ID' : 'Etiqueta ID'}
+                            </label>
+                            <input
+                              type="text"
+                              value={ticketConfig.taxIdLabel ?? 'RNC'}
+                              onChange={(e) => setTicketConfig({ ...ticketConfig, taxIdLabel: e.target.value })}
+                              placeholder="RNC, RFC, NIF..."
+                              className="w-full bg-white border-2 border-blue-100 rounded-xl p-2.5 font-bold text-gray-800 outline-none focus:border-blue-500 transition-all text-xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-2 gap-4">
                         <div>
-                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{t.rncOptional}</label>
+                          <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">{taxIdLabel} (Opcional)</label>
                           <input 
                             type="text"
                             value={ticketConfig.rnc || ''}
@@ -15741,7 +15823,7 @@ export default function App() {
                             </button>
                           </div>
                           {selectedCustomerId && customersList.find(c => c.id === selectedCustomerId)?.rnc && (
-                            <div className="text-xs font-bold text-gray-400">RNC: {customersList.find(c => c.id === selectedCustomerId)?.rnc}</div>
+                            <div className="text-xs font-bold text-gray-400">{taxIdLabel}: {customersList.find(c => c.id === selectedCustomerId)?.rnc}</div>
                           )}
                           {selectedCustomerId && customersList.find(c => c.id === selectedCustomerId)?.discountPercentage ? (
                             <div className="text-xs font-black text-green-600 uppercase mt-1">
@@ -16049,11 +16131,11 @@ export default function App() {
                   <div className="bg-gray-50 p-6 border-t-2 border-orange-100 space-y-2">
                     <div className="flex justify-between text-xs font-bold text-gray-400 uppercase tracking-widest">
                       <span>{t.subtotal}</span>
-                      <span className="text-gray-800 font-black">${(viewingQuotation.total / (viewingQuotation.itbis > 0 ? 1.18 : 1)).toFixed(2)}</span>
+                      <span className="text-gray-800 font-black">${(Number(viewingQuotation.subtotal) > 0 ? Number(viewingQuotation.subtotal) : (viewingQuotation.itbis > 0 ? Math.max(0, viewingQuotation.total - viewingQuotation.itbis) : viewingQuotation.total)).toFixed(2)}</span>
                     </div>
                     {viewingQuotation.itbis > 0 && (
                       <div className="flex justify-between text-xs font-bold text-gray-400 uppercase tracking-widest">
-                        <span>ITBIS (18%)</span>
+                        <span>{viewingQuotation.taxName || taxName} ({Number.isFinite(Number(viewingQuotation.taxRate)) ? Number(viewingQuotation.taxRate) : taxRate}%)</span>
                         <span className="text-gray-800 font-black">${viewingQuotation.itbis.toFixed(2)}</span>
                       </div>
                     )}
