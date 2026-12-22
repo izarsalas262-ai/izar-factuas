@@ -1117,6 +1117,33 @@ export default function App() {
     }
   };
 
+  const toggleBusinessStatus = async (busId: string, suspend: boolean) => {
+    try {
+      const busRef = doc(db, 'businesses', busId);
+      const business = allBusinesses.find(b => b.id === busId);
+      if (suspend) {
+        await updateDoc(busRef, { status: 'expired' });
+        showMessage(`${business?.name || 'Cuenta'} suspendida`, 'info');
+      } else {
+        const endDate = business?.subscriptionEndDate ? new Date(business.subscriptionEndDate) : null;
+        const isFuture = !!(endDate && !isNaN(endDate.getTime()) && endDate > new Date());
+        if (isFuture) {
+          await updateDoc(busRef, { status: 'active' });
+          showMessage(`${business?.name || 'Cuenta'} reactivada`, 'success');
+        } else {
+          const newEndDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+          await updateDoc(busRef, {
+            status: 'active',
+            subscriptionEndDate: newEndDate.toISOString()
+          });
+          showMessage(`${business?.name || 'Cuenta'} reactivada por 30 días`, 'success');
+        }
+      }
+    } catch (error: any) {
+      showMessage('Error al actualizar estado: ' + error.message, 'error');
+    }
+  };
+
   const cloudSync = {
     saveProduct: async (p: any) => {
       if (!fbUser || !p) return;
@@ -6996,8 +7023,17 @@ export default function App() {
                       ))}
                     </div>
                     
-                    <div className="mt-8 pt-6 border-t-2 border-gray-100 flex flex-col gap-3">
-                      {!fbUser && (
+                    {!fbUser && (
+                      <div className="mt-8 pt-6 border-t-2 border-gray-100 flex flex-col gap-3">
+                        <p className="text-center text-[10px] font-black text-gray-400 uppercase tracking-widest">
+                          {currentLanguage === 'en'
+                            ? 'Start your 7-day free trial'
+                            : currentLanguage === 'fr'
+                              ? 'Commencez votre essai gratuit de 7 jours'
+                              : currentLanguage === 'pt'
+                                ? 'Comece seu teste grátis de 7 dias'
+                                : 'Comienza tus 7 días de prueba gratis'}
+                        </p>
                         <button
                           type="button"
                           onClick={handleGoogleAuth}
@@ -7022,20 +7058,13 @@ export default function App() {
                                     : 'CONTINUAR CON GOOGLE'}
                           </span>
                         </button>
-                      )}
-                      {!fbUser && googleAuthError && (
-                        <div className="bg-red-50 border-2 border-red-300 text-red-700 rounded-xl p-3 text-xs font-bold text-left leading-snug">
-                          {googleAuthError}
-                        </div>
-                      )}
-                      <p className="text-center text-[10px] font-black text-gray-300 uppercase tracking-widest mt-1">¿Deseas probar el sistema?</p>
-                      <button 
-                        onClick={loadDemoData}
-                        className="bg-red-700 hover:bg-red-600 text-white py-4 rounded-2xl font-black text-sm uppercase tracking-widest shadow-[0_5px_0_0_rgba(153,27,27,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-3"
-                      >
-                        <Zap size={20} className="text-yellow-400" /> ACCESO DEMO (DATOS DE PRUEBA)
-                      </button>
-                    </div>
+                        {googleAuthError && (
+                          <div className="bg-red-50 border-2 border-red-300 text-red-700 rounded-xl p-3 text-xs font-bold text-left leading-snug">
+                            {googleAuthError}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="flex flex-col items-center">
@@ -14227,22 +14256,25 @@ export default function App() {
                                const isValidDate = !!(endDate && !isNaN(endDate.getTime()));
                                const nowMs = Date.now();
                                const diffMs = isValidDate && endDate ? endDate.getTime() - nowMs : -1;
-                               const isExpired = bus.status === 'expired' || !isValidDate || diffMs <= 0;
+                               const isManuallySuspended = bus.status === 'expired';
+                               const isExpired = isManuallySuspended || !isValidDate || diffMs <= 0;
                                const daysRemaining = isValidDate ? Math.ceil(diffMs / (1000 * 60 * 60 * 24)) : 0;
                                const isTrial = !isExpired && bus.status === 'trial';
-                               const countdownText = !isValidDate
-                                 ? 'Sin fecha'
-                                 : isExpired
-                                   ? (daysRemaining === 0 ? 'Vence hoy' : `Vencido hace ${Math.abs(daysRemaining)} ${Math.abs(daysRemaining) === 1 ? 'día' : 'días'}`)
-                                   : daysRemaining === 1
-                                     ? 'Queda 1 día'
-                                     : `Quedan ${daysRemaining} días`;
+                               const countdownText = isManuallySuspended
+                                 ? 'Acceso pausado'
+                                 : !isValidDate
+                                   ? 'Sin fecha'
+                                   : isExpired
+                                     ? (daysRemaining === 0 ? 'Vence hoy' : `Vencido hace ${Math.abs(daysRemaining)} ${Math.abs(daysRemaining) === 1 ? 'día' : 'días'}`)
+                                     : daysRemaining === 1
+                                       ? 'Queda 1 día'
+                                       : `Quedan ${daysRemaining} días`;
                                const badgeClass = isExpired
                                  ? 'bg-red-400 text-red-950 border border-red-300'
                                  : isTrial
                                    ? 'bg-yellow-300 text-red-900 border border-yellow-200'
                                    : 'bg-green-400 text-green-950 border border-green-300';
-                               const badgeLabel = isExpired ? 'Vencido' : isTrial ? 'Prueba' : 'Activo';
+                               const badgeLabel = isManuallySuspended ? 'Suspendido' : isExpired ? 'Vencido' : isTrial ? 'Prueba' : 'Activo';
                                const countdownClass = isExpired
                                  ? 'text-red-200'
                                  : daysRemaining <= 7
@@ -14260,7 +14292,7 @@ export default function App() {
                                      </div>
                                    </div>
 
-                                   <div className="flex flex-col gap-3 mt-3 pt-3 border-t border-white/10">
+                                   <div className="flex flex-col gap-2.5 mt-3 pt-3 border-t border-white/10">
                                      <div className="flex items-end justify-between gap-2">
                                        <div className="min-w-0">
                                          <p className="text-[8px] font-black text-white/50 uppercase tracking-widest">Expira:</p>
@@ -14272,27 +14304,37 @@ export default function App() {
                                          {countdownText}
                                        </p>
                                      </div>
-                                     <div className="flex flex-wrap gap-1.5">
+                                     <div className="flex gap-1.5">
                                        <button
                                          onClick={() => setTrialDays(bus.id, 7)}
                                          className="bg-white/20 text-white px-2.5 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-white/30 active:translate-y-0.5 transition-all"
                                          title="Reiniciar como prueba de 7 días desde hoy"
                                        >
-                                         7 Días Prueba
+                                         7 Días
                                        </button>
                                        <button
                                          onClick={() => updateSubscription(bus.id, 30)}
-                                         className="flex-1 bg-green-500 text-white px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-green-400 shadow-lg shadow-green-900/20 active:translate-y-0.5 transition-all"
+                                         className="flex-1 bg-green-500 text-white px-2.5 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-green-400 shadow-lg shadow-green-900/20 active:translate-y-0.5 transition-all"
                                        >
                                          +30 Días
                                        </button>
                                        <button
                                          onClick={() => updateSubscription(bus.id, 365)}
-                                         className="flex-1 bg-yellow-400 text-red-700 px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-yellow-300 shadow-lg shadow-yellow-900/20 active:translate-y-0.5 transition-all"
+                                         className="flex-1 bg-yellow-400 text-red-700 px-2.5 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-yellow-300 shadow-lg shadow-yellow-900/20 active:translate-y-0.5 transition-all"
                                        >
                                          +1 Año
                                        </button>
                                      </div>
+                                     <button
+                                       onClick={() => toggleBusinessStatus(bus.id, !isExpired)}
+                                       className={`w-full py-2 rounded-xl text-[9px] font-black uppercase tracking-wider active:translate-y-0.5 transition-all border ${
+                                         isExpired
+                                           ? 'bg-emerald-500 hover:bg-emerald-400 text-white border-emerald-300'
+                                           : 'bg-red-900/80 hover:bg-red-950 text-red-100 border-red-300/40'
+                                       }`}
+                                     >
+                                       {isExpired ? 'Reactivar Acceso' : 'Suspender Acceso'}
+                                     </button>
                                    </div>
                                  </div>
                                );
