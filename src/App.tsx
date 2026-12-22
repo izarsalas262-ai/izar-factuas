@@ -1100,6 +1100,23 @@ export default function App() {
     }
   };
 
+  const setTrialDays = async (busId: string, days: number) => {
+    try {
+      const busRef = doc(db, 'businesses', busId);
+      const business = allBusinesses.find(b => b.id === busId);
+      const newEndDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+      await updateDoc(busRef, {
+        subscriptionEndDate: newEndDate.toISOString(),
+        status: 'trial'
+      });
+
+      showMessage(`Prueba de ${days} días asignada a ${business?.name || 'negocio'}`, 'success');
+    } catch (error: any) {
+      showMessage('Error al actualizar: ' + error.message, 'error');
+    }
+  };
+
   const cloudSync = {
     saveProduct: async (p: any) => {
       if (!fbUser || !p) return;
@@ -14205,50 +14222,81 @@ export default function App() {
                           {allBusinesses.length === 0 ? (
                              <p className="text-red-200 font-bold text-center py-4 italic text-xs">No hay negocios registrados aún</p>
                           ) : (
-                            allBusinesses.map((bus) => (
-                               <div key={bus.id} className="bg-white/10 p-4 rounded-2xl border border-white/20 backdrop-blur-sm group hover:bg-white/20 transition-all">
-                                  <div className="flex justify-between items-start mb-2">
+                             allBusinesses.map((bus) => {
+                               const endDate = bus.subscriptionEndDate ? new Date(bus.subscriptionEndDate) : null;
+                               const isValidDate = !!(endDate && !isNaN(endDate.getTime()));
+                               const nowMs = Date.now();
+                               const diffMs = isValidDate && endDate ? endDate.getTime() - nowMs : -1;
+                               const isExpired = bus.status === 'expired' || !isValidDate || diffMs <= 0;
+                               const daysRemaining = isValidDate ? Math.ceil(diffMs / (1000 * 60 * 60 * 24)) : 0;
+                               const isTrial = !isExpired && bus.status === 'trial';
+                               const countdownText = !isValidDate
+                                 ? 'Sin fecha'
+                                 : isExpired
+                                   ? (daysRemaining === 0 ? 'Vence hoy' : `Vencido hace ${Math.abs(daysRemaining)} ${Math.abs(daysRemaining) === 1 ? 'día' : 'días'}`)
+                                   : daysRemaining === 1
+                                     ? 'Queda 1 día'
+                                     : `Quedan ${daysRemaining} días`;
+                               const badgeClass = isExpired
+                                 ? 'bg-red-400 text-red-950 border border-red-300'
+                                 : isTrial
+                                   ? 'bg-yellow-300 text-red-900 border border-yellow-200'
+                                   : 'bg-green-400 text-green-950 border border-green-300';
+                               const badgeLabel = isExpired ? 'Vencido' : isTrial ? 'Prueba' : 'Activo';
+                               const countdownClass = isExpired
+                                 ? 'text-red-200'
+                                 : daysRemaining <= 7
+                                   ? 'text-yellow-300'
+                                   : 'text-green-200';
+                               return (
+                                 <div key={bus.id} className="bg-white/10 p-4 rounded-2xl border border-white/20 backdrop-blur-sm group hover:bg-white/20 transition-all">
+                                   <div className="flex justify-between items-start gap-2 mb-2">
                                      <div className="min-w-0">
-                                        <p className="font-black text-white truncate text-sm uppercase italic tracking-tighter">{bus.name || 'Sin Nombre'}</p>
-                                        <p className="text-[9px] font-bold text-red-200 truncate">{bus.email}</p>
+                                       <p className="font-black text-white truncate text-sm uppercase italic tracking-tighter">{bus.name || 'Sin Nombre'}</p>
+                                       <p className="text-[9px] font-bold text-red-200 truncate">{bus.email}</p>
                                      </div>
-                                     <div className={`px-2 py-0.5 rounded-full text-[8px] font-black uppercase ${(() => {
-                                         const nextDate = new Date(bus.subscriptionEndDate);
-                                         return (nextDate instanceof Date && !isNaN(nextDate.getTime()) && nextDate > new Date()) ? 'bg-green-400 text-green-900 border border-green-300' : 'bg-red-400 text-red-900 border border-red-300';
-                                       })()}`}>
-                                        {(() => {
-                                          const nextDate = new Date(bus.subscriptionEndDate);
-                                          return (nextDate instanceof Date && !isNaN(nextDate.getTime()) && nextDate > new Date()) ? 'Activo' : 'Vencido';
-                                        })()}
+                                     <div className={`px-2 py-0.5 rounded-full text-[8px] font-black uppercase shrink-0 ${badgeClass}`}>
+                                       {badgeLabel}
                                      </div>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-2 mt-4 pt-4 border-t border-white/10">
-                                     <div className="min-w-0">
-                                        <p className="text-[8px] font-black text-white/40 uppercase tracking-widest">Expira:</p>
-                                        <p className="text-xs font-black text-white">
-                                          {(() => {
-                                            const d = new Date(bus.subscriptionEndDate);
-                                            return (d instanceof Date && !isNaN(d.getTime())) ? d.toLocaleDateString() : 'N/A';
-                                          })()}
-                                        </p>
+                                   </div>
+
+                                   <div className="flex flex-col gap-3 mt-3 pt-3 border-t border-white/10">
+                                     <div className="flex items-end justify-between gap-2">
+                                       <div className="min-w-0">
+                                         <p className="text-[8px] font-black text-white/50 uppercase tracking-widest">Expira:</p>
+                                         <p className="text-xs font-black text-white">
+                                           {isValidDate && endDate ? endDate.toLocaleDateString() : 'N/A'}
+                                         </p>
+                                       </div>
+                                       <p className={`text-[11px] font-black uppercase tracking-tight ${countdownClass}`}>
+                                         {countdownText}
+                                       </p>
                                      </div>
-                                     <div className="flex gap-1">
-                                        <button 
-                                          onClick={() => updateSubscription(bus.id, 30)}
-                                          className="bg-green-500 text-white px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-green-400 shadow-lg shadow-green-900/20 active:translate-y-1 transition-all"
-                                        >
-                                          +30 Días
-                                        </button>
-                                        <button 
-                                          onClick={() => updateSubscription(bus.id, 365)}
-                                          className="bg-yellow-400 text-red-700 px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-yellow-300 shadow-lg shadow-yellow-900/20 active:translate-y-1 transition-all"
-                                        >
-                                          +1 Año
-                                        </button>
+                                     <div className="flex flex-wrap gap-1.5">
+                                       <button
+                                         onClick={() => setTrialDays(bus.id, 7)}
+                                         className="bg-white/20 text-white px-2.5 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-white/30 active:translate-y-0.5 transition-all"
+                                         title="Reiniciar como prueba de 7 días desde hoy"
+                                       >
+                                         7 Días Prueba
+                                       </button>
+                                       <button
+                                         onClick={() => updateSubscription(bus.id, 30)}
+                                         className="flex-1 bg-green-500 text-white px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-green-400 shadow-lg shadow-green-900/20 active:translate-y-0.5 transition-all"
+                                       >
+                                         +30 Días
+                                       </button>
+                                       <button
+                                         onClick={() => updateSubscription(bus.id, 365)}
+                                         className="flex-1 bg-yellow-400 text-red-700 px-3 py-2 rounded-xl text-[9px] font-black uppercase hover:bg-yellow-300 shadow-lg shadow-yellow-900/20 active:translate-y-0.5 transition-all"
+                                       >
+                                         +1 Año
+                                       </button>
                                      </div>
-                                  </div>
-                               </div>
-                            ))
+                                   </div>
+                                 </div>
+                               );
+                             })
                           )}
                        </div>
                        
