@@ -1071,6 +1071,12 @@ export default function App() {
   const handleLogoutCloud = async () => {
     try {
       await firebaseSignOut(auth);
+      setBusinessInfo(null);
+      setCurrentUser(null);
+      setSelectedUserForLogin(null);
+      setLoginPin('');
+      setShowCloudModal(false);
+      setShowLogin(true);
       showMessage('Sesión de la nube cerrada', 'info');
     } catch (error: any) {
       showMessage('Error al cerrar sesión: ' + error.message, 'error');
@@ -6905,6 +6911,33 @@ export default function App() {
             waMsg: `Hola, deseo renovar mi suscripción mensual. ID: ${fbUser?.uid || 'S/N'}`,
             locale: 'es'
           };
+          const isManuallyPaused = businessInfo?.status === 'expired';
+          const pausedCopy = {
+            es: {
+              descEnd: 'se encuentra suspendido temporalmente. Para reactivar tu acceso y continuar usando el sistema, contacta a soporte.',
+              statusLabel: 'Estado de la cuenta:',
+              statusValue: 'Acceso suspendido'
+            },
+            en: {
+              descEnd: 'is temporarily suspended. To reactivate your access and continue using the system, please contact support.',
+              statusLabel: 'Account status:',
+              statusValue: 'Access suspended'
+            },
+            fr: {
+              descEnd: 'est temporairement suspendu. Pour réactiver votre accès et continuer à utiliser le système, contactez le support.',
+              statusLabel: 'Statut du compte :',
+              statusValue: 'Accès suspendu'
+            },
+            pt: {
+              descEnd: 'está temporariamente suspenso. Para reativar seu acesso e continuar usando o sistema, entre em contato com o suporte.',
+              statusLabel: 'Status da conta:',
+              statusValue: 'Acesso suspenso'
+            }
+          }[currentLanguage] || {
+            descEnd: 'se encuentra suspendido temporalmente. Para reactivar tu acceso, contacta a soporte.',
+            statusLabel: 'Estado de la cuenta:',
+            statusValue: 'Acceso suspendido'
+          };
           const expDate = businessInfo?.subscriptionEndDate ? new Date(businessInfo.subscriptionEndDate) : null;
           const formattedExpDate = expDate && !isNaN(expDate.getTime())
             ? expDate.toLocaleDateString(subCopy.locale, { day: 'numeric', month: 'long', year: 'numeric' })
@@ -6926,12 +6959,27 @@ export default function App() {
                 </div>
                 <h2 className="text-3xl sm:text-4xl font-black text-gray-800 uppercase italic tracking-tighter mb-3">{subCopy.title}</h2>
                 <p className="text-base sm:text-lg font-bold text-gray-500 mb-6 leading-snug">
-                  {subCopy.desc} <span className="text-red-600 font-black">Y.G Facturación Cloud</span> {subCopy.descEnd}
+                  {isManuallyPaused
+                    ? (
+                      <>
+                        {currentLanguage === 'en' ? 'Your access to ' : currentLanguage === 'fr' ? 'Votre accès à ' : currentLanguage === 'pt' ? 'Seu acesso a ' : 'Tu acceso a '}
+                        <span className="text-red-600 font-black">Y.G Facturación Cloud</span> {pausedCopy.descEnd}
+                      </>
+                    )
+                    : (
+                      <>
+                        {subCopy.desc} <span className="text-red-600 font-black">Y.G Facturación Cloud</span> {subCopy.descEnd}
+                      </>
+                    )}
                 </p>
 
                 <div className="bg-gray-50 rounded-3xl p-5 mb-8 border-2 border-gray-100">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">{subCopy.expiredOn}</p>
-                  <p className="text-2xl font-black text-red-700 mb-3">{formattedExpDate}</p>
+                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">
+                    {isManuallyPaused ? pausedCopy.statusLabel : subCopy.expiredOn}
+                  </p>
+                  <p className="text-2xl font-black text-red-700 mb-3">
+                    {isManuallyPaused ? pausedCopy.statusValue : formattedExpDate}
+                  </p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <span className="bg-red-100 text-red-700 px-3 py-1 rounded-full text-[10px] font-bold">
                       {subCopy.accountId} {fbUser?.uid ? fbUser.uid.slice(0, 8) : 'S/N'}
@@ -7001,7 +7049,7 @@ export default function App() {
                 <p className="text-gray-400 font-bold uppercase tracking-widest text-sm mt-2">Sistema de Punto de Venta</p>
               </div>
 
-              <div className="space-y-4 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
+              <div className="space-y-4 max-h-[420px] overflow-y-auto pr-2 custom-scrollbar">
                 {!selectedUserForLogin ? (
                   <>
                     <div className="grid grid-cols-2 gap-4">
@@ -7022,7 +7070,7 @@ export default function App() {
                         </button>
                       ))}
                     </div>
-                    
+
                     {!fbUser && (
                       <div className="mt-8 pt-6 border-t-2 border-gray-100 flex flex-col gap-3">
                         <p className="text-center text-[10px] font-black text-gray-400 uppercase tracking-widest">
@@ -7057,6 +7105,19 @@ export default function App() {
                                     ? 'CONTINUAR COM GOOGLE'
                                     : 'CONTINUAR CON GOOGLE'}
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowCloudModal(true)}
+                          className="w-full py-2 text-xs font-black text-blue-600 hover:text-blue-700 uppercase tracking-wider hover:bg-blue-50 rounded-xl transition-all"
+                        >
+                          {currentLanguage === 'en'
+                            ? 'Sign in with email & password'
+                            : currentLanguage === 'fr'
+                              ? 'Se connecter par e-mail'
+                              : currentLanguage === 'pt'
+                                ? 'Entrar com e-mail e senha'
+                                : 'Entrar con correo y contraseña'}
                         </button>
                         {googleAuthError && (
                           <div className="bg-red-50 border-2 border-red-300 text-red-700 rounded-xl p-3 text-xs font-bold text-left leading-snug">
