@@ -781,6 +781,7 @@ export default function App() {
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
 
   const isSuperAdmin = useMemo(() => {
     return fbUser?.email === 'izar.salas262@gmail.com';
@@ -1028,6 +1029,7 @@ export default function App() {
   const handleGoogleAuth = async () => {
     if (isAuthLoading) return;
     setIsAuthLoading(true);
+    setGoogleAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
       showMessage('Sesión iniciada con Google. Sincronizando...', 'success');
@@ -1038,19 +1040,29 @@ export default function App() {
       setCurrentUser(admin);
       setShowLogin(false);
     } catch (error: any) {
+      let msg = '';
       if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') {
-        showMessage('Inicio de sesión con Google cancelado.', 'info');
+        msg = 'Inicio de sesión con Google cancelado o cerrado antes de elegir correo.';
+        showMessage(msg, 'info');
       } else if (error.code === 'auth/popup-blocked') {
-        showMessage('El navegador bloqueó la ventana de Google. Permite ventanas emergentes e intenta de nuevo.', 'error');
+        msg = 'El navegador bloqueó la ventana de Google. Permite ventanas emergentes e intenta de nuevo.';
+        showMessage(msg, 'error');
       } else if (error.code === 'auth/unauthorized-domain') {
-        showMessage('Este dominio no está autorizado en Firebase Authentication.', 'error');
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'este dominio';
+        msg = `El dominio "${host}" no está autorizado en Firebase. Agrégalo en Firebase → Authentication → Settings → Authorized domains.`;
+        showMessage(msg, 'error');
       } else if (error.code === 'auth/operation-not-allowed') {
-        showMessage('El proveedor de Google no está habilitado en Firebase Authentication.', 'error');
+        msg = 'El inicio de sesión con Google no está habilitado en Firebase Authentication (Sign-in method).';
+        showMessage(msg, 'error');
       } else if (error.code === 'auth/network-request-failed') {
-        showMessage('Error de red al conectar con Google. Revisa tu conexión.', 'error');
+        msg = 'Error de red al conectar con Google. Revisa tu conexión a internet.';
+        showMessage(msg, 'error');
       } else {
-        showMessage('Error al iniciar con Google: ' + (error.message || 'Intente de nuevo'), 'error');
+        msg = `Error al iniciar con Google (${error.code || 'desconocido'}): ${error.message || 'Intente de nuevo'}`;
+        showMessage(msg, 'error');
       }
+      setGoogleAuthError(msg);
+      console.error('Google Sign-In error:', error);
     } finally {
       setIsAuthLoading(false);
     }
@@ -6994,6 +7006,11 @@ export default function App() {
                           </span>
                         </button>
                       )}
+                      {!fbUser && googleAuthError && (
+                        <div className="bg-red-50 border-2 border-red-300 text-red-700 rounded-xl p-3 text-xs font-bold text-left leading-snug">
+                          {googleAuthError}
+                        </div>
+                      )}
                       <p className="text-center text-[10px] font-black text-gray-300 uppercase tracking-widest mt-1">¿Deseas probar el sistema?</p>
                       <button 
                         onClick={loadDemoData}
@@ -7129,6 +7146,11 @@ export default function App() {
                               : 'Continuar con Google'}
                     </span>
                   </button>
+                  {googleAuthError && (
+                    <div className="bg-red-50 border-2 border-red-300 text-red-700 rounded-xl p-3 text-xs font-bold text-left leading-snug">
+                      {googleAuthError}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-3 py-1">
                     <div className="flex-1 h-px bg-gray-200" />
@@ -7443,7 +7465,7 @@ export default function App() {
             initial={{ opacity: 0, y: 50 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[200] w-full max-w-md px-4"
+            className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[2000] w-full max-w-md px-4"
           >
             <div className={`p-4 rounded-2xl shadow-2xl border-2 flex items-center gap-3 ${
               globalMessage.type === 'error' ? 'bg-red-600 border-red-400 text-white' :
@@ -7465,7 +7487,7 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[250] flex items-center justify-center p-4"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[1900] flex items-center justify-center p-4"
           >
             <motion.div
               initial={{ scale: 0.9, y: 20 }}
