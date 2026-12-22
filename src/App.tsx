@@ -892,9 +892,10 @@ export default function App() {
   // Is Subscription Expired?
   const isSubscriptionExpired = useMemo(() => {
     if (!fbUser || !businessInfo || isSuperAdmin) return false;
-    if (!businessInfo.subscriptionEndDate) return false; 
-    
+    if (businessInfo.status === 'expired') return true;
+    if (!businessInfo.subscriptionEndDate) return false;
     const endDate = new Date(businessInfo.subscriptionEndDate);
+    if (isNaN(endDate.getTime())) return false;
     return new Date() > endDate;
   }, [fbUser, businessInfo, isSuperAdmin]);
 
@@ -910,14 +911,13 @@ export default function App() {
       if (snap.exists()) {
         setBusinessInfo(snap.data());
       } else {
-        // Initial setup if business doesn't exist
+        // Initial setup if business doesn't exist (7-day trial managed by server rules)
         const initialData = {
           ownerId: fbUser.uid,
           email: fbUser.email,
           name: ticketConfig.storeName,
           createdAt: new Date().toISOString(),
-          // Default 30 days trial for new cloud users
-          subscriptionEndDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          subscriptionEndDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           status: 'trial'
         };
         setDoc(doc(db, 'businesses', busId), initialData);
@@ -1031,31 +1031,6 @@ export default function App() {
       showMessage('Sesión de la nube cerrada', 'info');
     } catch (error: any) {
       showMessage('Error al cerrar sesión: ' + error.message, 'error');
-    }
-  };
-
-  const handleExtendSubscription = async () => {
-    if (!fbUser) return;
-    try {
-      const busId = fbUser.uid;
-      const busRef = doc(db, 'businesses', busId);
-      
-      const currentEnd = businessInfo?.subscriptionEndDate;
-      let baseDate = currentEnd ? new Date(currentEnd) : new Date();
-      if (baseDate < new Date()) baseDate = new Date();
-      
-      const extendedDate = new Date(baseDate.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const updatedData = {
-        subscriptionEndDate: extendedDate,
-        status: 'trial'
-      };
-      
-      await updateDoc(busRef, updatedData);
-      setBusinessInfo((prev: any) => ({ ...prev, ...updatedData }));
-      showMessage('¡Su periodo de prueba de Y.G Facturación Cloud ha sido reactivado y extendido por 30 días gratis con éxito!', 'success');
-    } catch (error: any) {
-      console.error("Error al reactivar periodo de prueba:", error);
-      showMessage('Error al reactivar periodo de prueba: ' + error.message, 'error');
     }
   };
 
@@ -1209,13 +1184,13 @@ export default function App() {
     try {
       const batch = writeBatch(db);
       
-      // Save business document
+      // Update business metadata without overwriting subscription fields
       batch.set(doc(db, 'businesses', busId), {
         ownerId: fbUser.uid,
         email: fbUser.email,
         name: ticketConfig.storeName,
-        createdAt: serverTimestamp()
-      });
+        updatedAt: serverTimestamp()
+      }, { merge: true });
 
       // Migrate Products
       productsList.forEach(p => {
@@ -6781,57 +6756,127 @@ export default function App() {
       
       {/* Overlay de Suscripción Vencida (Cloud) */}
       <AnimatePresence>
-        {isSubscriptionExpired && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-red-900/95 backdrop-blur-md z-[1000] flex items-center justify-center p-6 text-center"
-          >
-            <motion.div 
-              initial={{ scale: 0.9, y: 30 }}
-              animate={{ scale: 1, y: 0 }}
-              className="bg-white rounded-[3rem] p-12 max-w-2xl shadow-2xl border-8 border-red-500"
+        {isSubscriptionExpired && (() => {
+          const subCopy = {
+            es: {
+              title: 'Servicio Suspendido',
+              desc: 'Tu suscripción mensual o periodo de prueba de',
+              descEnd: 'ha vencido. Para reactivar tu cuenta y continuar con la sincronización y respaldos en la nube, contacta a soporte para renovar.',
+              expiredOn: 'Tu cuenta venció el:',
+              accountId: 'ID DE CUENTA:',
+              emailLabel: 'CORREO:',
+              renewBtn: 'RENOVAR POR WHATSAPP',
+              logoutBtn: 'Cerrar Sesión Cloud',
+              waMsg: `Hola, deseo renovar mi suscripción mensual. ID de cuenta: ${fbUser?.uid || 'S/N'} | Correo: ${fbUser?.email || 'N/A'}`,
+              locale: 'es'
+            },
+            en: {
+              title: 'Service Suspended',
+              desc: 'Your monthly subscription or free trial for',
+              descEnd: 'has expired. To reactivate your account and keep cloud sync and backups active, please contact support to renew.',
+              expiredOn: 'Account expired on:',
+              accountId: 'ACCOUNT ID:',
+              emailLabel: 'EMAIL:',
+              renewBtn: 'RENEW VIA WHATSAPP',
+              logoutBtn: 'Sign Out Cloud',
+              waMsg: `Hello, I would like to renew my monthly subscription. Account ID: ${fbUser?.uid || 'N/A'} | Email: ${fbUser?.email || 'N/A'}`,
+              locale: 'en'
+            },
+            fr: {
+              title: 'Service Suspendu',
+              desc: 'Votre abonnement mensuel ou période d’essai pour',
+              descEnd: 'a expiré. Pour réactiver votre compte et continuer la synchronisation et les sauvegardes cloud, contactez le support.',
+              expiredOn: 'Compte expiré le :',
+              accountId: 'ID COMPTE :',
+              emailLabel: 'E-MAIL :',
+              renewBtn: 'RENOUVELER PAR WHATSAPP',
+              logoutBtn: 'Déconnexion Cloud',
+              waMsg: `Bonjour, je souhaite renouveler mon abonnement mensuel. ID compte : ${fbUser?.uid || 'N/A'} | E-mail : ${fbUser?.email || 'N/A'}`,
+              locale: 'fr'
+            },
+            pt: {
+              title: 'Serviço Suspenso',
+              desc: 'Sua assinatura mensal ou período de teste de',
+              descEnd: 'expirou. Para reativar sua conta e manter a sincronização e backups na nuvem, entre em contato com o suporte para renovar.',
+              expiredOn: 'Sua conta expirou em:',
+              accountId: 'ID DA CONTA:',
+              emailLabel: 'E-MAIL:',
+              renewBtn: 'RENOVAR PELO WHATSAPP',
+              logoutBtn: 'Sair da Nuvem',
+              waMsg: `Olá, gostaria de renovar minha assinatura mensal. ID da conta: ${fbUser?.uid || 'N/A'} | E-mail: ${fbUser?.email || 'N/A'}`,
+              locale: 'pt'
+            }
+          }[currentLanguage] || {
+            title: 'Servicio Suspendido',
+            desc: 'Tu suscripción mensual o periodo de prueba de',
+            descEnd: 'ha vencido. Para reactivar tu cuenta, contacta a soporte para renovar.',
+            expiredOn: 'Tu cuenta venció el:',
+            accountId: 'ID DE CUENTA:',
+            emailLabel: 'CORREO:',
+            renewBtn: 'RENOVAR POR WHATSAPP',
+            logoutBtn: 'Cerrar Sesión Cloud',
+            waMsg: `Hola, deseo renovar mi suscripción mensual. ID: ${fbUser?.uid || 'S/N'}`,
+            locale: 'es'
+          };
+          const expDate = businessInfo?.subscriptionEndDate ? new Date(businessInfo.subscriptionEndDate) : null;
+          const formattedExpDate = expDate && !isNaN(expDate.getTime())
+            ? expDate.toLocaleDateString(subCopy.locale, { day: 'numeric', month: 'long', year: 'numeric' })
+            : '—';
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 bg-red-900/95 backdrop-blur-md z-[1000] flex items-center justify-center p-6 text-center"
             >
-               <div className="bg-red-100 w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-8 animate-bounce">
-                 <AlertTriangle size={64} className="text-red-600" />
-               </div>
-               <h2 className="text-4xl font-black text-gray-800 uppercase italic tracking-tighter mb-4">Servicio Suspendido</h2>
-               <p className="text-xl font-bold text-gray-500 mb-8 leading-tight">
-                 Su suscripción mensual de <span className="text-red-600 font-black">Y.G Facturación Cloud</span> ha vencido.
-                 Para continuar disfrutando de la sincronización y respaldos, favor realizar su pago.
-               </p>
-               
-               <div className="bg-gray-50 rounded-3xl p-6 mb-10 border-2 border-gray-100 italic">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Tu cuenta venció el:</p>
-                  <p className="text-2xl font-black text-red-700">{new Date(businessInfo.subscriptionEndDate).toLocaleDateString('es-DO', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
-                  <div className="bg-red-100 text-red-700 px-3 py-1 rounded-full text-[10px] font-bold mt-2 inline-block">ID DE CUENTA: {fbUser?.uid ? fbUser.uid.slice(0, 8) : 'S/N'}</div>
-               </div>
+              <motion.div
+                initial={{ scale: 0.9, y: 30 }}
+                animate={{ scale: 1, y: 0 }}
+                className="bg-white rounded-[3rem] p-8 sm:p-12 max-w-xl w-full shadow-2xl border-8 border-red-500"
+              >
+                <div className="bg-red-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6">
+                  <AlertTriangle size={48} className="text-red-600" />
+                </div>
+                <h2 className="text-3xl sm:text-4xl font-black text-gray-800 uppercase italic tracking-tighter mb-3">{subCopy.title}</h2>
+                <p className="text-base sm:text-lg font-bold text-gray-500 mb-6 leading-snug">
+                  {subCopy.desc} <span className="text-red-600 font-black">Y.G Facturación Cloud</span> {subCopy.descEnd}
+                </p>
 
-               <button 
-                 onClick={handleExtendSubscription}
-                 className="w-full bg-blue-600 text-white py-4 rounded-2xl font-black text-lg shadow-[0_8px_0_0_rgb(29,78,216)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 mb-6"
-               >
-                 <RefreshCw size={20} /> EXTENDER PRUEBA CLOUD +30 DÍAS GRATIS
-               </button>
+                <div className="bg-gray-50 rounded-3xl p-5 mb-8 border-2 border-gray-100">
+                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">{subCopy.expiredOn}</p>
+                  <p className="text-2xl font-black text-red-700 mb-3">{formattedExpDate}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <span className="bg-red-100 text-red-700 px-3 py-1 rounded-full text-[10px] font-bold">
+                      {subCopy.accountId} {fbUser?.uid ? fbUser.uid.slice(0, 8) : 'S/N'}
+                    </span>
+                    {fbUser?.email && (
+                      <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-[10px] font-bold">
+                        {subCopy.emailLabel} {fbUser.email}
+                      </span>
+                    )}
+                  </div>
+                </div>
 
-               <div className="flex flex-col sm:flex-row gap-4">
-                 <button 
-                   onClick={() => window.open('https://wa.me/18298925070?text=Hola, mi cuenta de Y.G Facturación ha vencido. ID: ' + (fbUser?.uid || 'S/N'), '_blank')}
-                   className="flex-1 bg-green-500 text-white py-5 rounded-2xl font-black text-xl shadow-[0_8px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
-                 >
-                   RENOVAR POR WHATSAPP
-                 </button>
-                 <button 
-                   onClick={handleLogoutCloud}
-                   className="flex-1 bg-gray-100 text-gray-500 py-5 rounded-2xl font-black text-sm uppercase tracking-widest hover:bg-gray-200 transition-all"
-                 >
-                   Cerrar Sesión Cloud
-                 </button>
-               </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <a
+                    href={`https://wa.me/18298925070?text=${encodeURIComponent(subCopy.waMsg)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 bg-green-500 hover:bg-green-600 text-white py-4 px-5 rounded-2xl font-black text-base shadow-[0_6px_0_0_rgba(21,128,61,1)] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2"
+                  >
+                    {subCopy.renewBtn}
+                  </a>
+                  <button
+                    onClick={handleLogoutCloud}
+                    className="sm:w-48 bg-gray-100 text-gray-600 py-4 px-5 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-gray-200 transition-all"
+                  >
+                    {subCopy.logoutBtn}
+                  </button>
+                </div>
+              </motion.div>
             </motion.div>
-          </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* Overlay de Login */}

@@ -40,6 +40,15 @@ service cloud.firestore {
     }
 
     // Schema Validation Helpers
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['ownerId']) &&
+             data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 200)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('subscriptionEndDate' in data) || (data.subscriptionEndDate is string && data.subscriptionEndDate.size() <= 64)) &&
+             (!('status' in data) || data.status in ['trial', 'active', 'expired']);
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll(['name', 'sellPrice']) &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
@@ -79,9 +88,25 @@ service cloud.firestore {
     // Businesses collection
     match /businesses/{businessId} {
       allow list: if isSuperAdmin();
-      allow get: if isSignedIn();
-      allow create: if isSignedIn() && incoming().ownerId == request.auth.uid;
-      allow update: if (isOwnerOfBusiness(businessId) || isSuperAdmin()) && incoming().ownerId == existing().ownerId;
+      allow get: if isSignedIn() && isValidId(businessId) && (businessId == request.auth.uid || isSuperAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(businessId) &&
+                       businessId == request.auth.uid &&
+                       incoming().ownerId == request.auth.uid &&
+                       isValidBusiness(incoming()) &&
+                       (!('status' in incoming()) || incoming().status == 'trial') &&
+                       incoming().keys().hasOnly(['ownerId', 'email', 'name', 'createdAt', 'updatedAt', 'subscriptionEndDate', 'status']);
+      allow update: if isValidId(businessId) &&
+                       isValidBusiness(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       (
+                         isSuperAdmin() ||
+                         (
+                           isOwnerOfBusiness(businessId) &&
+                           !incoming().diff(existing()).affectedKeys().hasAny(['subscriptionEndDate', 'status'])
+                         )
+                       );
+      allow delete: if isSuperAdmin() && isValidId(businessId);
       
       // Products
       match /products/{productId} {

@@ -15,6 +15,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'izar.salas262@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -27,9 +31,6 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // A business owner is the person who created the business document or is in the owners list
-    // For this prototype, we'll assume businessId == request.auth.uid for simplicity of "My Business"
-    // In a real SaaS, we'd have a /businesses/{id} doc with an owners array.
     function isMemberOfBusiness(businessId) {
       return isSignedIn() && (businessId == request.auth.uid || exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid)));
     }
@@ -39,6 +40,15 @@ service cloud.firestore {
     }
 
     // Schema Validation Helpers
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['ownerId']) &&
+             data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 200)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('subscriptionEndDate' in data) || (data.subscriptionEndDate is string && data.subscriptionEndDate.size() <= 64)) &&
+             (!('status' in data) || data.status in ['trial', 'active', 'expired']);
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll(['name', 'sellPrice']) &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
@@ -47,7 +57,6 @@ service cloud.firestore {
 
     function isValidSale(data) {
       return data.keys().hasAll(['date', 'total', 'items']) &&
-             data.date is string && // Simplified for now, usually timestamp
              data.total is number && data.total >= 0 &&
              data.items is list && data.items.size() > 0;
     }
@@ -78,25 +87,39 @@ service cloud.firestore {
 
     // Businesses collection
     match /businesses/{businessId} {
-      allow get: if isSignedIn();
-      allow create: if isSignedIn() && incoming().ownerId == request.auth.uid;
-      allow update: if isOwnerOfBusiness(businessId) && incoming().ownerId == existing().ownerId;
+      allow list: if isSuperAdmin();
+      allow get: if isSignedIn() && isValidId(businessId) && (businessId == request.auth.uid || isSuperAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(businessId) &&
+                       businessId == request.auth.uid &&
+                       incoming().ownerId == request.auth.uid &&
+                       isValidBusiness(incoming()) &&
+                       (!('status' in incoming()) || incoming().status == 'trial') &&
+                       incoming().keys().hasOnly(['ownerId', 'email', 'name', 'createdAt', 'updatedAt', 'subscriptionEndDate', 'status']);
+      allow update: if isValidId(businessId) &&
+                       isValidBusiness(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       (
+                         isSuperAdmin() ||
+                         (
+                           isOwnerOfBusiness(businessId) &&
+                           !incoming().diff(existing()).affectedKeys().hasAny(['subscriptionEndDate', 'status'])
+                         )
+                       );
+      allow delete: if isSuperAdmin() && isValidId(businessId);
       
       // Products
       match /products/{productId} {
         allow read: if isMemberOfBusiness(businessId);
-        allow create: if isMemberOfBusiness(businessId) && isValidProduct(incoming());
-        allow update: if isMemberOfBusiness(businessId) && isValidProduct(incoming());
+        allow create, update: if isMemberOfBusiness(businessId) && isValidProduct(incoming());
         allow delete: if isOwnerOfBusiness(businessId);
       }
 
       // Sales
       match /sales/{saleId} {
-        allow list: if isMemberOfBusiness(businessId) && resource.data.businessId == businessId;
-        allow get: if isMemberOfBusiness(businessId);
+        allow list, get: if isMemberOfBusiness(businessId);
         allow create: if isMemberOfBusiness(businessId) && isValidSale(incoming());
-        allow update: if isOwnerOfBusiness(businessId) && isValidSale(incoming());
-        allow delete: if isOwnerOfBusiness(businessId);
+        allow update, delete: if isOwnerOfBusiness(businessId);
       }
 
       // Customers
@@ -106,7 +129,7 @@ service cloud.firestore {
         allow delete: if isOwnerOfBusiness(businessId);
       }
 
-      // Users (System Users per business)
+      // Users
       match /users/{userId} {
         allow read: if isMemberOfBusiness(businessId);
         allow write: if isOwnerOfBusiness(businessId) && isValidUser(incoming());
