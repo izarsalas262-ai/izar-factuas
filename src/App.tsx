@@ -904,6 +904,11 @@ export default function App() {
     return new Date() > endDate;
   }, [fbUser, businessInfo, isSuperAdmin]);
 
+  const isTrialAccount = useMemo(() => {
+    if (!fbUser || !businessInfo || isSuperAdmin) return false;
+    return businessInfo.status === 'trial';
+  }, [fbUser, businessInfo, isSuperAdmin]);
+
   // Cloud Sync Effect
   useEffect(() => {
     if (!fbUser) return;
@@ -13849,7 +13854,7 @@ export default function App() {
                 </div>
               </div>
             </motion.div>
-          ) : currentView === 'usuarios' && !isDemoMode ? (
+          ) : currentView === 'usuarios' && !isDemoMode && !isTrialAccount ? (
             <motion.div
               key="usuarios-view"
               initial={{ opacity: 0, y: 20 }}
@@ -15013,29 +15018,91 @@ export default function App() {
 
                   {(currentUser?.role === 'admin' || currentUser?.permissions.canManageUsers) && !isDemoMode && (
                     <div className="bg-white p-6 rounded-3xl border-2 border-gray-100 shadow-sm text-left">
-                      <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter mb-4 flex items-center gap-2">
-                        <Shield size={20} className="text-red-500" /> {t.accessControlUsers}
-                      </h3>
+                      <div className="flex items-center justify-between gap-2 mb-4">
+                        <h3 className="text-xl font-black text-gray-800 uppercase italic tracking-tighter flex items-center gap-2">
+                          <Shield size={20} className={isTrialAccount ? 'text-gray-400' : 'text-red-500'} /> {t.accessControlUsers}
+                        </h3>
+                        {isTrialAccount && (
+                          <span className="inline-flex items-center gap-1 bg-yellow-100 text-yellow-800 border border-yellow-300 px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider shrink-0">
+                            <Lock size={11} />
+                            {currentLanguage === 'en' ? 'Active Plan' : currentLanguage === 'fr' ? 'Plan Actif' : currentLanguage === 'pt' ? 'Plano Ativo' : 'Plan Activo'}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[10px] font-bold text-gray-400 mb-6 italic">
-                        {t.accessControlDesc}
+                        {isTrialAccount
+                          ? (currentLanguage === 'en'
+                              ? 'Cashier accounts, PINs and permissions are unlocked when you activate your monthly plan.'
+                              : currentLanguage === 'fr'
+                                ? 'La gestion des caissiers, codes PIN et permissions se débloque avec votre forfait actif.'
+                                : currentLanguage === 'pt'
+                                  ? 'O gerenciamento de caixas, senhas e permissões é liberado ao ativar seu plano mensal.'
+                                  : 'La gestión de cajeros, contraseñas y permisos se desbloquea al activar tu plan mensual.')
+                          : t.accessControlDesc}
                       </p>
-                      <button 
-                        onClick={() => setCurrentView('usuarios')}
-                        className="w-full flex items-center justify-between p-6 bg-red-50 border-2 border-red-100 rounded-2xl hover:bg-red-100 transition-all group text-red-700 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="p-3 bg-red-200 rounded-xl">
-                            <Users size={24} />
+                      {isTrialAccount ? (
+                        <div className="space-y-3">
+                          <div className="w-full flex items-center justify-between p-5 bg-gray-100 border-2 border-gray-200 rounded-2xl text-gray-400 cursor-not-allowed">
+                            <div className="flex items-center gap-4">
+                              <div className="p-3 bg-gray-200 rounded-xl">
+                                <Lock size={22} />
+                              </div>
+                              <div className="text-left">
+                                <span className="text-xs font-black uppercase tracking-widest block">{t.openUsersPanel}</span>
+                                <span className="text-[10px] font-bold">
+                                  {currentLanguage === 'en'
+                                    ? 'Locked during 7-day free trial'
+                                    : currentLanguage === 'fr'
+                                      ? 'Verrouillé pendant l’essai de 7 jours'
+                                      : currentLanguage === 'pt'
+                                        ? 'Bloqueado durante o teste de 7 dias'
+                                        : 'Bloqueado durante la prueba de 7 días'}
+                                </span>
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-left">
-                            <span className="text-xs font-black uppercase tracking-widest block">{t.openUsersPanel}</span>
-                            <span className="text-[10px] font-bold opacity-60">
-                              {t.manageUsersSub}
-                            </span>
-                          </div>
+                          <a
+                            href={`https://wa.me/18298925070?text=${encodeURIComponent(
+                              currentLanguage === 'en'
+                                ? `Hello, I want to activate my monthly plan to unlock Users & Permissions. Account ID: ${fbUser?.uid || 'N/A'} | Email: ${fbUser?.email || 'N/A'}`
+                                : currentLanguage === 'fr'
+                                  ? `Bonjour, je souhaite activer mon forfait mensuel pour débloquer Utilisateurs et Permissions. ID : ${fbUser?.uid || 'N/A'} | E-mail : ${fbUser?.email || 'N/A'}`
+                                  : currentLanguage === 'pt'
+                                    ? `Olá, quero ativar meu plano mensal para liberar Usuários e Permissões. ID: ${fbUser?.uid || 'N/A'} | E-mail: ${fbUser?.email || 'N/A'}`
+                                    : `Hola, quiero activar mi plan mensual para desbloquear el Panel de Usuarios y Permisos. ID: ${fbUser?.uid || 'N/A'} | Correo: ${fbUser?.email || 'N/A'}`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full flex items-center justify-center gap-2 py-3.5 px-4 bg-green-500 hover:bg-green-600 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-md active:translate-y-0.5 transition-all"
+                          >
+                            {currentLanguage === 'en'
+                              ? 'Activate Plan via WhatsApp'
+                              : currentLanguage === 'fr'
+                                ? 'Activer le forfait sur WhatsApp'
+                                : currentLanguage === 'pt'
+                                  ? 'Ativar plano pelo WhatsApp'
+                                  : 'Activar Plan por WhatsApp'}
+                          </a>
                         </div>
-                        <ArrowRight size={24} className="opacity-30 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
-                      </button>
+                      ) : (
+                        <button 
+                          onClick={() => setCurrentView('usuarios')}
+                          className="w-full flex items-center justify-between p-6 bg-red-50 border-2 border-red-100 rounded-2xl hover:bg-red-100 transition-all group text-red-700 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-4">
+                            <div className="p-3 bg-red-200 rounded-xl">
+                              <Users size={24} />
+                            </div>
+                            <div className="text-left">
+                              <span className="text-xs font-black uppercase tracking-widest block">{t.openUsersPanel}</span>
+                              <span className="text-[10px] font-bold opacity-60">
+                                {t.manageUsersSub}
+                              </span>
+                            </div>
+                          </div>
+                          <ArrowRight size={24} className="opacity-30 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+                        </button>
+                      )}
                     </div>
                   )}
 
